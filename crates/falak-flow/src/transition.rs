@@ -613,7 +613,7 @@ pub fn apply(
                 allow_self_approval,
                 ..
             } = &plan.steps[&step_id].kind
-                && !allow_self_approval.unwrap_or(false)
+                && *allow_self_approval == Some(false)
                 && state
                     .initiator
                     .as_deref()
