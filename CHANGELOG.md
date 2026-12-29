@@ -4,6 +4,31 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+* **Falak OS — Falak Flow & Models (`falak-flow`, `falak-flow-runtime`, `falak-models`):**
+  * Atomic local Core command execution and durable effect receipt persistence in a single database transaction (SQLite & PostgreSQL), with v2 schema (`payload_digest`, `falak_flow_model_calls`, `falak_flow_artifacts`).
+  * Bounded concurrent Tokio scheduler (`SchedulerConfig`) with global, per-tenant, and per-operation concurrency limits, lease renewal, fencing validation, panic isolation, and graceful shutdown drain.
+  * Static fork/join scope analyzer supporting multi-step, nested, and conditional branches with guaranteed single-release joins.
+  * Atomic generation-based Core + Flow builds under `.falak/.build.lock` with stale Flow artifact cleanup.
+  * Accurate `falak flow simulate` exit codes (`0` succeeded, `2` waiting, `3` failed/cancelled, `4` incomplete/step limit), fixture inputs, clock advancement, and JSON traces.
+  * Genuine offline historical replay (`falak flow replay <run_id> --offline`) using pinned revisions and recorded outputs/decisions/model calls with zero network/model/DB writes.
+  * Modular `TypedOperation<I, O>` / `DescriptorBuilder` SDK, optional `wasm_boundary` extension contract, and `custom_operation.rs` example.
+  * Declarative `models.yaml` loader, multi-provider gateway (`openai_compatible`, `local_http`, `fixture` with no silent fallback), all 8 `ai.*@1.0.0` operations, and persistent multi-scope microcent budgets.
+  * Real pure-Rust document intelligence pipeline for PDF (incl. `FlateDecode` and `/Encrypt` rejection), DOCX, XLSX, CSV, JSON, and plain text, with optional `OcrAdapter`, fail-closed integrity/EICAR scanner, and `falak-storage` integration.
+  * Optional Falak Office Compute v2 delegation (`office.compute@1.0.0`) with durable receipt recovery across restarts.
+  * Workflow primitives (`Delay`, `Transform`, `Map`, `Subflow`, `DocumentArrival`, `FlowCompleted`, rich switch predicates, `on_error`/`compensate`, explicit separation of duties `allow_self_approval: false`) and 8 foundational connectors (`connectors.yaml`).
+  * Expanded CLI (`flow init|list|check|catalog|graph|simulate|run|inspect|logs|cancel|retry|replay|test`, `model list|test|usage`, `connector list|test`, `module init|list|check`) and updated OpenAPI/TypeScript generators.
+  * New `/flow/v1/{plans,catalog,connectors,models/usage,audit}`, `POST /flow/v1/runs/{id}/{retry,signals}`, sensitive-data redaction, `BrandingConfig` (`GET /api/branding`, `GET /branding.css`), and CSP-safe Falak Studio automation workspace.
+  * Complete reference applications: `testdata/apps/support_triage` (`support_automation.yaml`) and `testdata/apps/evidence_review` (`procurement_review.yaml`).
+  * Security governance suite (`security_tests.rs`), PostgreSQL conformance test (`postgres_conformance.rs`), release benchmark example (`bench_flow.rs`), expanded CI feature matrix, and 16 guides in `docs/`.
+
+### Security
+
+* Enforced authentication before JSON request-body deserialization on all protected `/flow/v1/*` mutation routes so unauthenticated callers receive `401 Unauthorized` instead of `422 Unprocessable Entity`.
+* Redacted sensitive object keys (`password`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `ssn`, `private_key`, `credential`) in `/flow/v1/runs/{id}` and `/flow/v1/models/usage` responses.
+* Strictly validated Studio white-label branding hex colors, font strings, logo URLs, and custom route links against CSS/JS injection.
+
 ## [1.1.1] - 2026-11-17
 
 ### Removed

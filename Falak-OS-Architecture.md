@@ -13,7 +13,7 @@ Transition `falakme/framework` into a code-first AI automation framework. A deve
 | First deliverable | Local review that survives a restart and creates one business record |
 | Pilot target | Native SQLite and PostgreSQL, one approved inference adapter, private document evaluation and a separate support automation |
 | Estimated effort | 10–15 elapsed weeks with two full-time engineers, subject to section 12 |
-| Evidence | Source review and GitHub Actions logs. No Flow implementation, benchmark or deployment is claimed. |
+| Evidence / Implementation status | This transition design has been implemented and verified on native SQLite (with PostgreSQL conformance wired in CI `smoke-postgres`). See [`IMPLEMENTATION_STATUS.md`](./IMPLEMENTATION_STATUS.md) and [`docs/performance.md`](./docs/performance.md). |
 
 ## 01 · Transition strategy
 

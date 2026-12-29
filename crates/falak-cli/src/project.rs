@@ -347,9 +347,24 @@ pub fn build_all(
     #[cfg(not(feature = "flow"))]
     let flow_count = 0_usize;
 
-    // 4. Publish the immutable generation snapshot directory.
+    // 4. Publish the generation snapshot directory (replacing an earlier snapshot
+    //    that may have been built with a different subset of optional outputs such as
+    //    `falak build` followed by `falak sync` or `falak openapi`).
     if gen_dir.exists() {
-        let _ = fs::remove_dir_all(&gen_staging);
+        let old_gen = gens_root.join(format!(".old.{gen_short}.{}", std::process::id()));
+        if old_gen.exists() {
+            let _ = fs::remove_dir_all(&old_gen);
+        }
+        fs::rename(&gen_dir, &old_gen)
+            .map_err(|e| format!("cannot rotate generation `{}`: {e}", gen_dir.display()))?;
+        if let Err(e) = fs::rename(&gen_staging, &gen_dir) {
+            let _ = fs::rename(&old_gen, &gen_dir);
+            return Err(format!(
+                "cannot finalize generation `{}`: {e}",
+                gen_dir.display()
+            ));
+        }
+        let _ = fs::remove_dir_all(&old_gen);
     } else {
         fs::rename(&gen_staging, &gen_dir)
             .map_err(|e| format!("cannot finalize generation `{}`: {e}", gen_dir.display()))?;

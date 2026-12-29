@@ -43,10 +43,21 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build portable crates (wasm32)
         run: cargo build --locked --target wasm32-unknown-unknown -p falak-contracts -p falak-core -p falak-flow
-      - name: Clippy Flow CLI features
-        run: cargo clippy -p falak-cli --features flow --all-targets -- -D warnings
-      - name: Flow recovery smoke test (SQLite restart)
+      - name: Clippy Flow CLI feature matrix
+        run: |
+          cargo clippy -p falak-cli --features flow --all-targets -- -D warnings
+          cargo clippy -p falak-cli --features flow,flow-postgres --all-targets -- -D warnings
+          cargo clippy -p falak-cli --features flow,flow-models --all-targets -- -D warnings
+          cargo clippy -p falak-cli --features flow,flow-office --all-targets -- -D warnings
+          cargo clippy -p falak-cli --features flow,flow-postgres,flow-models,flow-office --all-targets -- -D warnings
+      - name: Test Flow runtime (SQLite + PG compile) and CLI
+        run: |
+          cargo test --locked -p falak-flow-runtime --features sqlite,postgres
+          cargo test --locked -p falak-cli --features flow
+      - name: Flow recovery smoke test (SQLite restart + replay)
         run: bash scripts/smoke/flow-recovery.sh
+      - name: Flow Office Compute handoff smoke test
+        run: bash scripts/smoke/flow-office.sh
       - name: Notebook smoke test
         run: bash scripts/smoke/notebook.sh
       - name: Isolation smoke test (SQLite)
@@ -126,6 +137,14 @@ jobs:
           DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/isolation bash scripts/smoke/isolation.sh
       - name: A schema change on a running app, no downtime
         run: DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/live bash scripts/smoke/migrate-live.sh
+      - name: Falak Flow PostgreSQL conformance
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/flow_pg
+          FALAK_REQUIRE_PG: "1"
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE flow_pg'
+          cargo test --locked -p falak-flow-runtime --features postgres --test postgres_conformance
 
   # Office, Studio and three apps as real processes (T4.13): sign in once, revocation, key
   # rotation under load, what each tier does with Office stopped. Run on SQLite, then with

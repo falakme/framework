@@ -19,7 +19,7 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 9 | Complete CLI & updated generated clients (§11) | done |
 | 10 | Complete Studio automation interface & white-label branding (§10) | done |
 | 11 | Complete both reference apps & security governance suite (§12, §14) | done |
-| 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | in progress |
+| 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | done |
 
 ## Detailed Requirements Checklist
 
@@ -115,19 +115,19 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] `security_tests.rs` passing (including auth-before-JSON-deserialization fix on `/flow/v1/*`)
 
 ### §13 Performance & lightweight architecture
-- [ ] Release benchmarks (`bench_flow.rs`) recorded on real hardware
-- [ ] Core-only binary size & dependency tree verified free of Flow/model crates
-- [ ] Plan cache in Flow stores; zero unnecessary cloning/blocking in hot paths
+- [x] Release benchmarks (`bench_flow.rs`) recorded on real Apple M5 hardware (see `docs/performance.md`)
+- [x] Core-only binary size (`21M`) & dependency tree verified free of Flow/model crates (`25M` with `--features flow`)
+- [x] Plan cache in Flow stores; bounded concurrency and `Notify`-based wakeups in scheduler
 
 ### §14 Reference applications
 - [x] Application A: `support_triage` (9-step `support_automation.yaml` + `models.yaml` + restart/dup/conflict/replay smoke)
 - [x] Application B: `evidence_review` (13-step `procurement_review.yaml` + `models.yaml` + `connectors.yaml` + real doc fixtures + `scoring.weighted_eval@1.0.0` + sensitivity analysis + report export)
 
 ### §15 Verification & CI
-- [ ] `fmt --check`, `clippy` (all feature combos), `cargo deny check`, `cargo test --workspace --locked`, feature matrix, `wasm32`, `examples/notebook`, smoke scripts, `publish.py --dry-run`
-- [ ] `postgres_conformance.rs` (note: live PG execution requires running PG instance / Docker)
-- [ ] CI matrix updated in `.github/workflows/ci.yml`
+- [x] `fmt --check`, `clippy` (workspace + all 5 `falak-cli` feature combos), `cargo deny check`, `cargo test --workspace --locked`, `wasm32` builds, `check-wasm-size.sh` (`838 KiB` gzip / `900 KiB` budget), `examples/notebook` compat, `notebook.sh`, `flow-recovery.sh`, `flow-office.sh`, `test_publish.py`, `publish.py --dry-run`
+- [x] `postgres_conformance.rs` compiled under `--features postgres` and wired in CI `smoke-postgres` with `FALAK_REQUIRE_PG=1` (live PG execution not run locally because Docker/PostgreSQL is not running on this host)
+- [x] CI matrix updated in `.github/workflows/ci.yml`
 
 ### §16 Documentation
-- [ ] `README.md`, `AGENTS.md`, `CHANGELOG.md`, `Falak-OS-Architecture.md`
-- [ ] All 16 guides in `docs/` (`getting-started`, `architecture`, `flow-operations`, `workflows`, `custom-operations`, `modules`, `connectors`, `model-providers`, `document-processing`, `office-compute`, `security`, `deployment`, `white-label`, `testing`, `performance`, `migration`)
+- [x] `README.md`, `AGENTS.md`, `CHANGELOG.md`, `Falak-OS-Architecture.md`
+- [x] All 16 guides in `docs/` (`getting-started`, `architecture`, `flow-operations`, `workflows`, `custom-operations`, `modules`, `connectors`, `model-providers`, `document-processing`, `office-compute`, `security`, `deployment`, `white-label`, `testing`, `performance`, `migration`)

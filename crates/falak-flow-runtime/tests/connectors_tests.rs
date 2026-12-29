@@ -7,10 +7,7 @@
 use std::{
     io::{Read, Write},
     net::TcpListener,
-    sync::{
-        Arc, Mutex, RwLock,
-        atomic::AtomicBool,
-    },
+    sync::{Arc, Mutex, RwLock, atomic::AtomicBool},
 };
 
 use falak_contracts::ir::Ir;

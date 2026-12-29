@@ -10,15 +10,20 @@ Cloudflare Workers with D1. The same app runs on all three.
 
 ## Components
 
-Falak is made of three parts, each versioned separately:
+Falak OS is made of four modular parts, each independently feature-gated:
 
 * **Falak Core**: the schema compiler, the query engine, the authorization engine and the
   runtime adapters. An app built on Core runs on its own, with no other service.
+* **Falak Flow & Models** (optional, `--features flow`): durable native workflows
+  (`flows/*.yaml` and Rust `FlowBuilder`), bounded concurrent execution, atomic local
+  Core command effects, declarative multi-provider AI gateway (`models.yaml`) with integer
+  microcent budgets, real document intelligence (PDF/DOCX/XLSX/CSV/JSON/text), and 8
+  foundational egress-checked connectors (`connectors.yaml`).
 * **Falak Office** (optional): shared sign-in for several apps, an app registry, key
-  rotation and revocation, durable events between apps, compute workers, and a key vault.
-  It also serves Falak Studio, a generated admin interface for each app.
-* **Ecosystem apps**: applications built on Core that can join an Office installation
-  without changes to their code.
+  rotation and revocation, durable events between apps, Compute v2 workers, and a key vault.
+* **Falak Studio** (optional): a zero-app-code admin and automation interface with
+  configurable white-label branding, approvals inbox, redacted run inspector, model cost
+  dashboard, operation catalog, connectors, and audit trail.
 
 ## Quick start
 
@@ -83,12 +88,28 @@ so a client cannot choose it.
 
 | Document | For |
 | :-- | :-- |
-| [docs/quickstart.md](./docs/quickstart.md) | Building and running your first app |
-| [AGENTS.md](./AGENTS.md) | AI agents and tools that write Falak apps |
-| [docs/operations.md](./docs/operations.md) | Running Falak in production |
-| [docs/postgres-backup-and-restore.md](./docs/postgres-backup-and-restore.md) | Backups and restore |
-| [specifications/](./specifications) | Schema, authorization, driver, API and federation specifications |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | Design, security boundaries and decisions |
+| [docs/getting-started.md](./docs/getting-started.md) | Building your first Falak OS automation app |
+| [docs/quickstart.md](./docs/quickstart.md) | Quick Core-only notes app in ten minutes |
+| [AGENTS.md](./AGENTS.md) | AI coding agents building complete apps on Falak OS |
+| [docs/architecture.md](./docs/architecture.md) | Crate map, layer separation and invariants |
+| [docs/workflows.md](./docs/workflows.md) | YAML & Rust `FlowBuilder` workflows, approvals, replay |
+| [docs/custom-operations.md](./docs/custom-operations.md) | `TypedOperation` SDK and Wasm extension boundary |
+| [docs/modules.md](./docs/modules.md) | Packaging cohesive app modules |
+| [docs/connectors.md](./docs/connectors.md) | `connectors.yaml` and 8 built-in connectors |
+| [docs/model-providers.md](./docs/model-providers.md) | `models.yaml`, 8 AI operations and microcent budgets |
+| [docs/document-processing.md](./docs/document-processing.md) | PDF/DOCX/XLSX/CSV/JSON/text, OCR and provenance |
+| [docs/office-compute.md](./docs/office-compute.md) | Optional Falak Office Compute v2 delegation |
+| [docs/flow-operations.md](./docs/flow-operations.md) | Operating native Flow deployments |
+| [docs/security.md](./docs/security.md) | Isolation, RBAC, SoD, redaction, egress and retention |
+| [docs/deployment.md](./docs/deployment.md) | SQLite, PostgreSQL, Office and Workers/D1 |
+| [docs/white-label.md](./docs/white-label.md) | Studio branding, automation UI and custom client SDKs |
+| [docs/testing.md](./docs/testing.md) | Feature matrix, conformance tests and smoke scripts |
+| [docs/performance.md](./docs/performance.md) | Release benchmarks, binary sizes and dependency audit |
+| [docs/migration.md](./docs/migration.md) | Core-to-Flow, v1-to-v2 schema and immutable revisions |
+| [docs/operations.md](./docs/operations.md) | HA, PITR, break-glass, vault rotation and SLOs |
+| [docs/postgres-backup-and-restore.md](./docs/postgres-backup-and-restore.md) | Logical backups and restore |
+| [specifications/](./specifications) | Schema, authorization, driver, API, federation and Flow specs |
+| [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) | End-to-end verified Falak OS implementation checklist |
 | [CHANGELOG.md](./CHANGELOG.md) | What changed in each release |
 | [SECURITY.md](./SECURITY.md) | Reporting a vulnerability |
 
@@ -119,9 +140,23 @@ Smoke tests live in `scripts/smoke/`, and CI runs them, including the PostgreSQL
 
 ## Status
 
-Version 1.1.1 is the current release. Core runs on SQLite, PostgreSQL and Cloudflare Workers
-with D1. The schema, authorization, driver and API specifications are frozen at 1.0. The
-release history is in [CHANGELOG.md](./CHANGELOG.md).
+Version 1.1.1 is the latest tagged release; the working branch completes the **Falak OS**
+transition (see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md)). Core runs on
+SQLite, PostgreSQL and Cloudflare Workers with D1. Falak Flow runs natively on SQLite and
+PostgreSQL (`--features flow`, `flow-postgres`).
+
+* **Implemented:** Core v1, Flow compiler/validator/builder, atomic SQLite & PG Core command
+  effects, bounded concurrent Tokio scheduler with lease renewal, atomic generation builds,
+  accurate simulation, offline historical replay, `TypedOperation` SDK, declarative
+  `models.yaml` + 8 AI ops + multi-scope microcent budgets, real PDF/DOCX/XLSX/CSV/JSON/text
+  document pipeline, optional Office Compute v2 bridge, 8 foundational connectors, full CLI,
+  Studio automation UI + white-label branding, two reference apps (`support_triage` and
+  `evidence_review`).
+* **Experimental / Boundary defined:** Optional sandboxed WebAssembly operation host
+  (`wasm_boundary` trait/manifest validator without mandatory `wasmtime`).
+* **Roadmap / Known limits:** Live Cloudflare Workers event relay smoke test, tier 3 online
+  sensitive-command checks, edge-hosted Flow ingress bridge, and visual drag-and-drop flow
+  editor. Live PostgreSQL conformance (`postgres_conformance.rs`) runs in CI `smoke-postgres`.
 
 ### Limitations
 

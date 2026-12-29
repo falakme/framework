@@ -245,19 +245,47 @@ each write automatically; pass `ifMatch` on updates to get optimistic locking.
 two commands and a generated client. Read it before a larger app, and use the same
 layout.
 
-## 14. Optional Falak Flow automation (`flows/*.yaml`)
+## 14. Falak OS Automation (`flows/*.yaml`, `models.yaml`, `connectors.yaml`, `modules/*.yaml`)
 
-Apps that need durable multi-step automation, model calls, timers or human approval gates
-can add `flows/<name>.yaml` (`flow_version: 1`). Keep `workflows/` for frozen v1 sagas.
-See [`specifications/FLOW_SPECIFICATION.md`](specifications/FLOW_SPECIFICATION.md) and
-[`testdata/apps/support_triage`](testdata/apps/support_triage) for a complete example.
+Apps that need durable multi-step automation, AI calls, document processing, timers, connectors, or human approvals use Falak Flow (`--features flow`). Keep `workflows/` for frozen v1 sagas.
 
-```sh
-cargo run -p falak-cli --features flow -- check testdata/apps/support_triage
-cargo run -p falak-cli --features flow -- flow catalog --json
-cargo run -p falak-cli --features flow -- flow graph triage testdata/apps/support_triage --format mermaid
-cargo run -p falak-cli --features flow -- flow simulate triage testdata/apps/support_triage \
-  --input testdata/apps/support_triage/fixtures/ticket.json --decision approved
+### Key files in an automation app
+
+```text
+my-app/
+├── app.yaml                 # Core config (tenancy, drivers)
+├── entities/*.yaml          # Data schema
+├── policies/*.yaml          # Default-deny access policies
+├── commands/*.yaml          # Named atomic mutations
+├── flows/<name>.yaml        # flow_version: 1 workflows (immutable per revision)
+├── models.yaml              # Declarative providers, bindings, pricing & budgets
+├── connectors.yaml          # Named outbound connectors (secret_env only!)
+└── modules/<name>.yaml      # Optional cohesive module manifests
 ```
 
-Flow runs on native hosts (SQLite or PostgreSQL); `falak deploy` rejects apps containing `flows/`.
+### Agent workflow for building a complete Falak OS app
+
+1. Build CLI with Flow support: `cargo build --locked -p falak-cli --features flow` (add `,flow-postgres` for PG).
+2. Define Core entities, policies, and commands (run `falak check`).
+3. Add `models.yaml` (use `kind: fixture` for offline dev/tests; `openai_compatible` or `local_http` with `api_key_env` for live providers) and optional `connectors.yaml` (`secret_env` only — never secrets in YAML).
+4. Add `flows/<name>.yaml` (`falak flow init <name> .`). Validate with `falak flow check .` and `falak flow test . --json`.
+5. Build atomically with `falak build .` (writes `falak.lock`, `falak-flow.lock`, `.falak/ir.json`, `.falak/flows/`, OpenAPI, TS client).
+6. Simulate before running: `falak flow simulate <name> . --input fixtures/in.json --decision approved --json` (exit `0` ok, `2` waiting, `3` failed, `4` step limit).
+7. Run locally with `falak dev . --port 8787`, test duplicate triggers, approvals, restart recovery, and `falak flow replay <run_id> . --offline --json`.
+8. For custom app logic (like deterministic basis-point scoring), implement `TypedOperation<I, O>` via `falak_flow_runtime::DescriptorBuilder` and register it in `OperationCatalog` and `OperationRegistry` — never edit `falak-flow` or the scheduler.
+9. Reference implementations:
+   - `testdata/apps/support_triage` (9-step `support_automation.yaml`)
+   - `testdata/apps/evidence_review` (13-step `procurement_review.yaml` with docs, fork/join, custom scoring, sensitivity, approval SoD, report export)
+
+### CLI quick reference
+
+- Flows: `falak flow init|list|check|catalog|graph|simulate|run|inspect|logs|cancel|retry|replay|test`
+- Models: `falak model list|test|usage`
+- Connectors: `falak connector list|test`
+- Modules: `falak module init|list|check`
+
+### Status boundaries
+
+- **Implemented:** Core v1, Flow native runtime (SQLite/PG), atomic Core command effects, concurrent scheduler, 8 AI ops + microcent budgets, real document pipeline (PDF/DOCX/XLSX/CSV/JSON/text), Office Compute v2 bridge, 8 connectors, Studio automation UI + white-label branding.
+- **Experimental / Boundary defined:** Optional `wasm_boundary` host interface (no mandatory `wasmtime`).
+- **Unsupported / Roadmap:** Flow on Cloudflare Workers/D1 (`falak deploy` rejects apps with `flows/`). See [`docs/`](docs/) and [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md).
