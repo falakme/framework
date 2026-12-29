@@ -20,7 +20,7 @@ pub mod wasm_boundary;
 pub use adapters::PostgresFlowStore;
 #[cfg(feature = "sqlite")]
 pub use adapters::SqliteFlowStore;
-pub use adapters::{CoreCommandOperation, OfficeComputeBridge};
+pub use adapters::{CoreCommandOperation, OfficeComputeBridge, OfficeJobOperation};
 pub use api::{FlowApiState, flow_router};
 pub use approval::{DecisionRequest, DecisionResult, PendingTask};
 pub use effects::{EffectRecord, EffectStatus, ReconciliationOutcome, logical_effect_key};

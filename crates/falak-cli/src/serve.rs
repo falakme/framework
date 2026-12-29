@@ -786,6 +786,21 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         )))
         .map_err(|e| format!("cannot register documents.extract: {e}"))?;
 
+        // Optional Falak Office Compute v2 delegation (local-only apps skip this cleanly).
+        if let Some(o) = &stack.office {
+            let bridge = falak_flow_runtime::OfficeComputeBridge::from_app_key_json(
+                &o.config.office_url,
+                &first.ir.app.name,
+                &o.key.to_json(),
+                store.clone(),
+            )
+            .map_err(|e| format!("cannot initialize Office Compute bridge: {e}"))?;
+            reg.register(Arc::new(falak_flow_runtime::OfficeJobOperation::new(
+                Arc::new(bridge),
+            )))
+            .map_err(|e| format!("cannot register office.compute: {e}"))?;
+        }
+
         let coordinator = falak_flow_runtime::FlowCoordinator::new(
             first.ir.app.name.clone(),
             store.clone(),

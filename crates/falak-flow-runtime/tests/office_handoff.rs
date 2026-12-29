@@ -167,4 +167,170 @@ async fn scoped_office_compute_v2_dedup_conflict_and_isolation() {
     .await
     .unwrap();
     assert_eq!(code, 409);
+
+    // 3. Full FlowCoordinator execution of `office.compute@1.0.0` with mid-job restart recovery
+    let flow_ir = falak_core::compile::compile(
+        &[falak_core::load::SourceFile {
+            path: "app.yaml".into(),
+            text:
+                "schema_version: 1\nname: app-a\nversion: 0.1.0\ntenancy: none\ndrivers: [sqlite]\n"
+                    .into(),
+        }],
+        "1.1.1",
+    )
+    .0
+    .unwrap()
+    .ir;
+    let flow_yaml = r#"
+flow_version: 1
+name: delegated_job
+revision: 1
+trigger: { kind: manual, input: req }
+start: run_office
+steps:
+  run_office:
+    uses: office.compute@1.0.0
+    with:
+      job: "$input.job"
+      payload: "$input.payload"
+      poll_timeout_ms: 150
+      poll_interval_ms: 25
+    retry: { max_attempts: 3, initial_backoff_ms: 10, max_backoff_ms: 50 }
+    next: done
+  done:
+    kind: end
+    outcome: completed
+"#;
+    let (plans, diags) = falak_flow::compile_sources(
+        &[falak_flow::FlowSourceFile {
+            path: "flows/delegated_job.yaml".into(),
+            text: flow_yaml.into(),
+        }],
+        &flow_ir,
+        &falak_flow::OperationCatalog::with_builtins(),
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let plan = plans.into_iter().next().unwrap();
+
+    let flow_dir = dir.join("flow-restart");
+    std::fs::create_dir_all(&flow_dir).unwrap();
+    let flow_db_url = format!("sqlite://{}", flow_dir.join("flow.db").display());
+
+    // First attempt: submits job to Office, polls until timeout (job still queued), parks retry_at.
+    let (run_id, submitted_hex) = {
+        let fd = SqliteDriver::open(falak_driver_sqlite::SqliteConfig {
+            url: flow_db_url.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let fs: Arc<dyn FlowStore> = Arc::new(SqliteFlowStore::new(fd));
+        fs.migrate().await.unwrap();
+        fs.publish_deployment("app-a", &plan).await.unwrap();
+
+        let br = Arc::new(OfficeComputeBridge::new(
+            &office_url,
+            "app-a",
+            key_a.clone(),
+            fs.clone(),
+        ));
+        let mut reg = falak_flow_runtime::OperationRegistry::new();
+        reg.register(Arc::new(
+            falak_flow_runtime::OfficeJobOperation::new(br).with_polling(150, 25),
+        ))
+        .unwrap();
+        let coord = falak_flow_runtime::FlowCoordinator::new(
+            "app-a",
+            fs.clone(),
+            Arc::new(std::sync::RwLock::new(reg)),
+        );
+        let acc = fs
+            .accept_trigger(
+                falak_flow_runtime::AcceptTriggerRequest {
+                    app: "app-a".into(),
+                    tenant: "t1".into(),
+                    flow_name: "delegated_job".into(),
+                    source: "test".into(),
+                    delivery_key: "off-run-1".into(),
+                    input: json!({
+                        "job": job,
+                        "payload": { "artifact_id": "doc-restart-99" }
+                    }),
+                    input_revision: 1,
+                    subject: "svc".into(),
+                    roles: vec![],
+                },
+                1_000,
+            )
+            .await
+            .unwrap();
+        coord.tick_once(1_000).await.unwrap();
+        let mid = fs
+            .get_run("app-a", "t1", &acc.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            mid.summary.status,
+            falak_flow::transition::RunStatus::Running
+        );
+        assert_eq!(mid.effects.len(), 1);
+        let hex_id = mid.effects[0].remote_receipt.clone().unwrap();
+        (acc.run_id, hex_id)
+    };
+
+    // Simulate Office worker finishing the original job while the app process is down!
+    office
+        .db
+        .run(
+            "UPDATE compute_jobs SET status = 'done' WHERE id = ?",
+            vec![falak_contracts::driver::Value::Text(submitted_hex.clone())],
+        )
+        .await
+        .unwrap();
+
+    // Restart: reopen fresh Flow store & coordinator -> recovers original job ID, completes run, zero duplicate Office jobs!
+    {
+        let fd = SqliteDriver::open(falak_driver_sqlite::SqliteConfig {
+            url: flow_db_url,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let fs: Arc<dyn FlowStore> = Arc::new(SqliteFlowStore::new(fd));
+        let br = Arc::new(OfficeComputeBridge::new(
+            &office_url,
+            "app-a",
+            key_a,
+            fs.clone(),
+        ));
+        let mut reg = falak_flow_runtime::OperationRegistry::new();
+        reg.register(Arc::new(
+            falak_flow_runtime::OfficeJobOperation::new(br).with_polling(500, 25),
+        ))
+        .unwrap();
+        let coord = falak_flow_runtime::FlowCoordinator::new(
+            "app-a",
+            fs.clone(),
+            Arc::new(std::sync::RwLock::new(reg)),
+        );
+        coord.tick_once(2_000).await.unwrap();
+        let finished = fs.get_run("app-a", "t1", &run_id).await.unwrap().unwrap();
+        assert_eq!(
+            finished.summary.status,
+            falak_flow::transition::RunStatus::Succeeded
+        );
+        let step_out = finished.state.steps["run_office"].output.as_ref().unwrap();
+        assert_eq!(step_out["job_id"], submitted_hex);
+
+        // Verify Office received exactly 2 total jobs across the entire test (1 from step 2 + 1 from step 3).
+        let rows = office
+            .db
+            .rows("SELECT COUNT(*) FROM compute_jobs", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows[0][0], falak_contracts::driver::Value::Int64(2));
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
 }

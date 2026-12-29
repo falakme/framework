@@ -300,6 +300,50 @@ pub fn builtins() -> Vec<Descriptor> {
             }),
             json!({ "type": "object" }),
         ),
+        Descriptor {
+            name: "office.compute".into(),
+            version: "1.0.0".into(),
+            description: "Delegate an idempotent compute job to Falak Office Compute v2.".into(),
+            capabilities: vec!["office.compute".into()],
+            effect_class: EffectClass::IdempotentWrite,
+            classification: DataClassification::Restricted,
+            default_timeout_seconds: 120,
+            max_timeout_seconds: 3600,
+            host_api: HOST_API_VERSION.into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "job": { "type": "object" },
+                    "payload": { "type": "object" },
+                    "poll_timeout_ms": { "type": "integer", "minimum": 100 },
+                    "poll_interval_ms": { "type": "integer", "minimum": 20 }
+                },
+                "required": ["job", "payload"],
+                "additionalProperties": true
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "status": { "type": "string" },
+                    "result": {}
+                },
+                "required": ["job_id", "status"]
+            }),
+            config_schema: json!({ "type": "object" }),
+            required_permissions: vec!["office.compute".into()],
+            default_retry: Some(RetryPolicy {
+                max_attempts: 3,
+                initial_backoff_ms: 1_000,
+                max_backoff_ms: 30_000,
+            }),
+            cost_unit: None,
+            idempotent: true,
+            examples: vec![json!({
+                "job": { "name": "extract_bid", "image": "ghcr.io/falakme/extract:1", "command": ["extract"] },
+                "payload": { "artifact_id": "doc-001" }
+            })],
+        },
     ]
 }
 

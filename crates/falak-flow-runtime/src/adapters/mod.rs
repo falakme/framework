@@ -10,7 +10,7 @@ pub mod postgres;
 pub mod sqlite;
 
 pub use core::CoreCommandOperation;
-pub use office::OfficeComputeBridge;
+pub use office::{OfficeComputeBridge, OfficeJobOperation};
 
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresFlowStore;

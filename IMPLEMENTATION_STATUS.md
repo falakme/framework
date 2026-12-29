@@ -14,8 +14,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | done |
 | 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | done |
 | 6 | Real document intelligence pipeline (§6) | done |
-| 7 | Full Falak Office Compute integration (§7) | in progress |
-| 8 | Complete workflow primitives & reusable connectors (§8, §9) | pending |
+| 7 | Full Falak Office Compute integration (§7) | done |
+| 8 | Complete workflow primitives & reusable connectors (§8, §9) | in progress |
 | 9 | Complete CLI & updated generated clients (§11) | pending |
 | 10 | Complete Studio automation interface & white-label branding (§10) | pending |
 | 11 | Complete both reference apps & security governance suite (§12, §14) | pending |
@@ -84,9 +84,9 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Binary fixture tests including encrypted PDF, FlateDecode PDF, blank PDF + mock OCR, decompression bomb refusal
 
 ### §7 Falak Office Compute integration
-- [ ] `OfficeJobOperation` (`office.compute@1.0.0`) registered and wired when Office configured
-- [ ] App-scoped identity, Ed25519 signing, durable UUID deduplication, status recovery, cancel propagation, dead-letter -> `UncertainOutcome`
-- [ ] Optional for local-only apps
+- [x] `OfficeJobOperation` (`office.compute@1.0.0`) registered and wired when Office configured
+- [x] App-scoped identity, Ed25519 signing, durable UUID deduplication, status recovery, cancel propagation, dead-letter -> `UncertainOutcome`
+- [x] Optional for local-only apps
 
 ### §8 Automation engine primitives
 - [ ] Triggers: manual, HTTP, signed webhooks, cron schedules, core entity events, app events, `DocumentArrival`, `FlowCompleted`
