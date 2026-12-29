@@ -760,3 +760,100 @@ steps:
     );
     assert!(codes.contains("unsupported_driver"), "{codes:?}");
 }
+
+#[test]
+fn rejects_invalid_fork_join_topologies() {
+    let ir = support_triage_core_ir();
+    let diag_codes = |yaml: &str, ir: &Ir| -> std::collections::BTreeSet<String> {
+        let (_, diags) = compile_sources(
+            &[FlowSourceFile {
+                path: "flows/bad.yaml".into(),
+                text: yaml.into(),
+            }],
+            ir,
+            &OperationCatalog::with_builtins(),
+        );
+        diags.into_iter().map(|d| d.code.to_string()).collect()
+    };
+
+    // (a) Cross-branch shared step before join
+    let codes = diag_codes(
+        r#"
+flow_version: 1
+name: bad
+revision: 1
+trigger: { kind: manual, input: x }
+start: f
+steps:
+  f: { kind: fork, branches: [a, b], join: j }
+  a: { uses: ai.classify@1.0.0, with: { binding: x }, next: shared }
+  b: { uses: ai.classify@1.0.0, with: { binding: x }, next: shared }
+  shared: { uses: ai.classify@1.0.0, with: { binding: x }, next: j }
+  j: { kind: join, branches: [a, b], next: end_ok }
+  end_ok: { kind: end, outcome: ok }
+"#,
+        &ir,
+    );
+    assert!(codes.contains("invalid_fork_join"), "{codes:?}");
+
+    // (b) Branch with no path to join
+    let codes = diag_codes(
+        r#"
+flow_version: 1
+name: bad
+revision: 1
+trigger: { kind: manual, input: x }
+start: f
+steps:
+  f: { kind: fork, branches: [a, b], join: j }
+  a: { uses: ai.classify@1.0.0, with: { binding: x }, next: j }
+  b: { uses: ai.classify@1.0.0, with: { binding: x }, next: early_end }
+  early_end: { kind: end, outcome: escaped }
+  j: { kind: join, branches: [a, b], next: end_ok }
+  end_ok: { kind: end, outcome: ok }
+"#,
+        &ir,
+    );
+    assert!(codes.contains("invalid_fork_join"), "{codes:?}");
+
+    // (c) Orphan join with no fork
+    let codes = diag_codes(
+        r#"
+flow_version: 1
+name: bad
+revision: 1
+trigger: { kind: manual, input: x }
+start: j
+steps:
+  j: { kind: join, branches: [a, b], next: end_ok }
+  end_ok: { kind: end, outcome: ok }
+"#,
+        &ir,
+    );
+    assert!(codes.contains("invalid_fork_join"), "{codes:?}");
+
+    // (d) Branch escaping to `end` while another path reaches join
+    let codes = diag_codes(
+        r#"
+flow_version: 1
+name: bad
+revision: 1
+trigger: { kind: manual, input: x }
+start: f
+steps:
+  f: { kind: fork, branches: [a, b], join: j }
+  a: { uses: ai.classify@1.0.0, with: { binding: x }, next: j }
+  b:
+    kind: switch
+    value: "$input.mode"
+    cases:
+      - { equals: join_it, next: j }
+    default: early_end
+  early_end: { kind: end, outcome: escaped }
+  j: { kind: join, branches: [a, b], next: end_ok }
+  end_ok: { kind: end, outcome: ok }
+"#,
+        &ir,
+    );
+    assert!(codes.contains("invalid_fork_join"), "{codes:?}");
+}

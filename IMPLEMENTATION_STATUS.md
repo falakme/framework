@@ -9,8 +9,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | # | Commit | Status |
 | :- | :- | :- |
 | 1 | Atomic local business operations, lease renewal & error audit (§3.1, §3.6, §12) | done |
-| 2 | Concurrent bounded scheduler & multi-step / nested fork-join (§3.2, §3.6) | in progress |
-| 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | pending |
+| 2 | Concurrent bounded scheduler & multi-step / nested fork-join (§3.2, §3.6) | done |
+| 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | in progress |
 | 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | pending |
 | 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | pending |
 | 6 | Real document intelligence pipeline (§6) | pending |
@@ -33,13 +33,13 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Crash-recovery tests (before dispatch, after atomic commit before `commit_step`, concurrent attempts, digest conflict, uncertain block)
 
 ### §3.2 Parallel execution and fork/join correctness
-- [ ] Bounded Tokio concurrent scheduler (`max_concurrency`, `per_tenant_concurrency`, `per_operation_concurrency`)
-- [ ] Configurable worker batch/lease/poll/shutdown parameters
-- [ ] Lease renewal for long-running operations & fencing-token validation
-- [ ] Graceful shutdown draining in-flight steps
-- [ ] Explicit handling of worker failures and panics
-- [ ] Static fork/join scope analyzer & logical branch identity tracking
-- [ ] Single-step, multi-step, nested, conditional fork/join + out-of-order, retries, failures, cancel, restart tests
+- [x] Bounded Tokio concurrent scheduler (`max_concurrency`, `per_tenant_concurrency`, `per_operation_concurrency`)
+- [x] Configurable worker batch/lease/poll/shutdown parameters
+- [x] Lease renewal for long-running operations & fencing-token validation
+- [x] Graceful shutdown draining in-flight steps
+- [x] Explicit handling of worker failures and panics
+- [x] Static fork/join scope analyzer & logical branch identity tracking
+- [x] Single-step, multi-step, nested, conditional fork/join + out-of-order, retries, failures, cancel, restart tests
 
 ### §3.3 Atomic and reproducible builds
 - [ ] `.falak/.build.lock` serialization

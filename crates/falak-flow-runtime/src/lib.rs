@@ -25,7 +25,7 @@ pub use registry::{
     ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry, Registered,
     StepContext, StepFuture,
 };
-pub use scheduler::FlowCoordinator;
+pub use scheduler::{FlowCoordinator, SchedulerConfig, SchedulerDiagnosticsSnapshot};
 pub use store::{
     AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome, AuditEventView,
     ClaimedStep, DeploymentSummary, FlowStore, MetricsSnapshot, ModelCallRecord, RunDetail,

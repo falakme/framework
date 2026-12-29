@@ -1,6 +1,6 @@
 //! Pure, deterministic workflow state machine (zero I/O, explicit clock).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -341,8 +341,16 @@ pub fn apply(
             worker_id,
             lease_ms,
         } => {
-            if state.cancelled {
-                return Err(TransitionError::InvalidState("run is cancelled".into()));
+            if state.cancelled
+                || matches!(
+                    state.status,
+                    RunStatus::Failed | RunStatus::Cancelled | RunStatus::Succeeded
+                )
+            {
+                return Err(TransitionError::InvalidState(format!(
+                    "cannot claim step in run status {:?}",
+                    state.status
+                )));
             }
             let plan_step = plan.steps.get(&step_id).ok_or_else(|| {
                 TransitionError::InvalidState(format!("unknown step `{step_id}`"))
@@ -429,7 +437,8 @@ pub fn apply(
                 format!("fence={fencing_token} bytes={bytes}"),
             );
 
-            if !state.cancelled {
+            if !state.cancelled && !matches!(state.status, RunStatus::Failed | RunStatus::Cancelled)
+            {
                 let next_step = match &plan.steps[&step_id].kind {
                     StepKind::Action { next, .. } => Some(next.clone()),
                     _ => None,
@@ -499,6 +508,12 @@ pub fn apply(
             } else {
                 inst.status = StepStatus::Failed;
                 state.status = RunStatus::Failed;
+                for other in state.steps.values_mut() {
+                    if matches!(other.status, StepStatus::Ready | StepStatus::RetryAt) {
+                        other.status = StepStatus::Blocked;
+                        other.available_at_ms = None;
+                    }
+                }
                 state.record_event(
                     now_ms,
                     "step_failed",
@@ -703,6 +718,12 @@ pub fn apply(
             }
             state.cancelled = true;
             state.status = RunStatus::Cancelled;
+            for other in state.steps.values_mut() {
+                if matches!(other.status, StepStatus::Ready | StepStatus::RetryAt) {
+                    other.status = StepStatus::Blocked;
+                    other.available_at_ms = None;
+                }
+            }
             state.record_event(
                 now_ms,
                 "run_cancelled",
@@ -718,6 +739,43 @@ pub fn apply(
     Ok(cmds)
 }
 
+/// Build a deterministic lookup mapping `(join_id, arriving_step_id) -> logical_branch_name`.
+///
+/// Supports single-step branches, multi-step chains, conditional switches converging on a join,
+/// and nested fork/join pairs where an inner join feeds an outer join.
+pub fn resolve_join_arrivals(plan: &FlowPlan) -> BTreeMap<(String, String), String> {
+    let mut map = BTreeMap::new();
+    for step in plan.steps.values() {
+        let StepKind::Fork { branches, join } = &step.kind else {
+            continue;
+        };
+        for branch_entry in branches {
+            if !plan.steps.contains_key(branch_entry) || branch_entry == join {
+                continue;
+            }
+            let mut visited = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            visited.insert(branch_entry.clone());
+            queue.push_back(branch_entry.clone());
+            while let Some(cur) = queue.pop_front() {
+                let Some(cur_step) = plan.steps.get(&cur) else {
+                    continue;
+                };
+                for next in crate::validate::outgoing_edges(&cur_step.kind) {
+                    if next == join {
+                        map.insert((join.clone(), cur.clone()), branch_entry.clone());
+                        continue;
+                    }
+                    if plan.steps.contains_key(next) && visited.insert(next.to_string()) {
+                        queue.push_back(next.to_string());
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
 fn advance_from_branch(
     plan: &FlowPlan,
     state: &mut RunState,
@@ -726,9 +784,15 @@ fn advance_from_branch(
     now_ms: i64,
     cmds: &mut Vec<TransitionCommand>,
 ) -> Result<(), TransitionError> {
-    if let Some(join) = state.joins.get_mut(target) {
-        if join.expected_branches.iter().any(|b| b == from_step) {
-            join.completed_branches.insert(from_step.to_string());
+    if state.joins.contains_key(target) {
+        let arrivals = resolve_join_arrivals(plan);
+        let logical_branch = arrivals
+            .get(&(target.to_string(), from_step.to_string()))
+            .cloned()
+            .unwrap_or_else(|| from_step.to_string());
+        let join = state.joins.get_mut(target).unwrap();
+        if join.expected_branches.iter().any(|b| b == &logical_branch) {
+            join.completed_branches.insert(logical_branch);
         }
         let all_done = join
             .expected_branches
@@ -747,7 +811,7 @@ fn advance_from_branch(
                 format!("branches={branch_list}"),
             );
             if let StepKind::Join { next, .. } = &plan.steps[target].kind {
-                activate_step(plan, state, next, now_ms, cmds)?;
+                advance_from_branch(plan, state, target, next, now_ms, cmds)?;
             }
         }
         return Ok(());
@@ -843,7 +907,7 @@ fn activate_step(
                 Some(step_id),
                 format!("next={chosen}"),
             );
-            activate_step(plan, state, &chosen, now_ms, cmds)?;
+            advance_from_branch(plan, state, step_id, &chosen, now_ms, cmds)?;
         }
         StepKind::Fork { branches, .. } => {
             if let Some(inst) = state.steps.get_mut(step_id) {

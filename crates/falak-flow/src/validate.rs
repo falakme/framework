@@ -393,6 +393,9 @@ pub fn compile_flow(
         }
     }
 
+    // 8b. Rigorous fork/join scope validation (multi-step, conditional, nested, disjointness).
+    validate_fork_join_scopes(ast, file, &mut diags);
+
     // 9. Typed selector validation (syntax + strictly preceding step check).
     let ancestors = compute_ancestors(ast);
     for (id, step) in &ast.steps {
@@ -466,6 +469,151 @@ pub fn compile_flow(
     };
     plan.content_hash = plan.compute_hash();
     (Some(plan), diags)
+}
+
+fn validate_fork_join_scopes(ast: &FlowAst, file: &str, diags: &mut Vec<Diagnostic>) {
+    // Map each join_id -> list of fork_ids pointing to it.
+    let mut join_owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut forks: Vec<(&str, &[String], &str)> = Vec::new();
+    for (id, step) in &ast.steps {
+        if let StepKind::Fork { branches, join } = &step.kind {
+            if ast
+                .steps
+                .get(join)
+                .is_some_and(|s| matches!(s.kind, StepKind::Join { .. }))
+            {
+                join_owners
+                    .entry(join.as_str())
+                    .or_default()
+                    .push(id.as_str());
+                forks.push((id.as_str(), branches.as_slice(), join.as_str()));
+            }
+        }
+    }
+
+    // Every Join must be owned by exactly one Fork.
+    for (id, step) in &ast.steps {
+        if matches!(step.kind, StepKind::Join { .. }) {
+            let pos = ast
+                .positions
+                .steps
+                .get(id)
+                .copied()
+                .unwrap_or(Position { line: 1, column: 1 });
+            match join_owners.get(id.as_str()).map(Vec::as_slice) {
+                None | Some([]) => {
+                    diags.push(Diagnostic::error(
+                        "invalid_fork_join",
+                        file,
+                        pos,
+                        format!("join step `{id}` has no matching `fork` step"),
+                    ));
+                }
+                Some(owners) if owners.len() > 1 => {
+                    diags.push(Diagnostic::error(
+                        "invalid_fork_join",
+                        file,
+                        pos,
+                        format!(
+                            "join step `{id}` is targeted by multiple forks: {}",
+                            owners.join(", ")
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // For each valid (fork, join) pair, check every branch reaches `join`, does not exit
+    // to `end` without joining, and branches are mutually disjoint before `join`.
+    for (fork_id, branches, join_id) in forks {
+        let fork_pos = ast
+            .positions
+            .steps
+            .get(fork_id)
+            .copied()
+            .unwrap_or(Position { line: 1, column: 1 });
+        let mut node_owner: BTreeMap<String, String> = BTreeMap::new();
+
+        for branch_entry in branches {
+            if !ast.steps.contains_key(branch_entry) {
+                continue;
+            }
+            if branch_entry == join_id {
+                diags.push(Diagnostic::error(
+                    "invalid_fork_join",
+                    file,
+                    fork_pos,
+                    format!(
+                        "fork `{fork_id}` branch `{branch_entry}` points directly to join `{join_id}`"
+                    ),
+                ));
+                continue;
+            }
+
+            let mut visited: BTreeSet<String> = BTreeSet::new();
+            let mut queue: VecDeque<String> = VecDeque::new();
+            let mut reached_join = false;
+            let mut escaped_to_end: Option<String> = None;
+            visited.insert(branch_entry.clone());
+            queue.push_back(branch_entry.clone());
+
+            while let Some(cur) = queue.pop_front() {
+                if let Some(prev_branch) = node_owner.get(&cur) {
+                    if prev_branch != branch_entry {
+                        diags.push(Diagnostic::error(
+                            "invalid_fork_join",
+                            file,
+                            fork_pos,
+                            format!(
+                                "fork `{fork_id}` branches `{prev_branch}` and `{branch_entry}` share step `{cur}` before join `{join_id}`"
+                            ),
+                        ));
+                    }
+                } else {
+                    node_owner.insert(cur.clone(), branch_entry.clone());
+                }
+
+                let Some(step) = ast.steps.get(&cur) else {
+                    continue;
+                };
+                if matches!(step.kind, StepKind::End { .. }) {
+                    escaped_to_end = Some(cur);
+                    continue;
+                }
+                for next in outgoing_edges(&step.kind) {
+                    if next == join_id {
+                        reached_join = true;
+                        continue;
+                    }
+                    if ast.steps.contains_key(next) && visited.insert(next.to_string()) {
+                        queue.push_back(next.to_string());
+                    }
+                }
+            }
+
+            if !reached_join {
+                diags.push(Diagnostic::error(
+                    "invalid_fork_join",
+                    file,
+                    fork_pos,
+                    format!(
+                        "fork `{fork_id}` branch `{branch_entry}` has no path to join `{join_id}`"
+                    ),
+                ));
+            } else if let Some(end_id) = escaped_to_end {
+                diags.push(Diagnostic::error(
+                    "invalid_fork_join",
+                    file,
+                    fork_pos,
+                    format!(
+                        "fork `{fork_id}` branch `{branch_entry}` can reach `end` step `{end_id}` without joining at `{join_id}`"
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 /// Outgoing control-flow target step IDs for a step.
