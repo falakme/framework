@@ -1276,19 +1276,49 @@ impl FlowStore for PostgresFlowStore {
         now_ms: i64,
     ) -> StoreFuture<'a, bool> {
         Box::pin(async move {
-            let new_expiry = now_ms.saturating_add(lease_ms);
-            let res = sqlx::query(
-                "UPDATE falak_flow_step_instances SET lease_expires_at_ms = $1 WHERE app = $2 AND run_id = $3 AND step_id = $4 AND status = 'leased' AND fencing_token = $5",
+            // Renew through the run state machine so the serialized state and the step
+            // instance row always agree; an older snapshot can never undo a renewal.
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            let Some(rr) = sqlx::query(
+                "SELECT tenant, flow_name, flow_revision, version, state_json FROM falak_flow_runs WHERE run_id = $1 AND app = $2 FOR UPDATE",
             )
-            .bind(new_expiry)
-            .bind(app)
             .bind(run_id)
-            .bind(step_id)
-            .bind(fencing_token as i64)
-            .execute(self.pool())
+            .bind(app)
+            .fetch_optional(&mut *tx)
             .await
-            .map_err(db_err)?;
-            Ok(res.rows_affected() == 1)
+            .map_err(db_err)?
+            else {
+                return Ok(false);
+            };
+            let tenant: String = rr.get(0);
+            let flow_name: String = rr.get(1);
+            let flow_revision: i64 = rr.get(2);
+            let version: i64 = rr.get(3);
+            let state_json: String = rr.get(4);
+            let mut state: RunState = serde_json::from_str(&state_json)
+                .map_err(|e| StoreError::Storage(e.to_string()))?;
+            let plan = load_plan_in_tx(&mut tx, app, &flow_name, flow_revision as u32).await?;
+            let prev_events = state.events.len();
+            match apply(
+                &plan,
+                &mut state,
+                Event::RenewLease {
+                    step_id: step_id.to_string(),
+                    fencing_token,
+                    lease_ms,
+                },
+                now_ms,
+            ) {
+                Ok(_) => {}
+                Err(TransitionError::StaleFence { .. } | TransitionError::InvalidState(_)) => {
+                    return Ok(false);
+                }
+                Err(e) => return Err(map_transition_err(e)),
+            }
+            sync_run_state(&mut tx, app, &tenant, &plan, &state, prev_events, version, now_ms)
+                .await?;
+            tx.commit().await.map_err(db_err)?;
+            Ok(true)
         })
     }
 

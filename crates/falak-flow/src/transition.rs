@@ -226,6 +226,13 @@ pub enum Event {
         actor: String,
     },
     Tick,
+    /// Extend the lease of a currently leased step. Updates serialized run state so a
+    /// renewal can never be overwritten by an older snapshot of the same run.
+    RenewLease {
+        step_id: String,
+        fencing_token: u64,
+        lease_ms: i64,
+    },
     Cancel {
         actor: String,
         reason: String,
@@ -793,6 +800,27 @@ pub fn apply(
             }
 
             refresh_run_status(state);
+        }
+        Event::RenewLease {
+            step_id,
+            fencing_token,
+            lease_ms,
+        } => {
+            let inst = state.steps.get_mut(&step_id).ok_or_else(|| {
+                TransitionError::InvalidState(format!("unknown step `{step_id}`"))
+            })?;
+            if inst.fencing_token != fencing_token {
+                return Err(TransitionError::StaleFence {
+                    expected: inst.fencing_token,
+                    got: fencing_token,
+                });
+            }
+            if inst.status != StepStatus::Leased || state.cancelled {
+                return Err(TransitionError::InvalidState(format!(
+                    "step `{step_id}` is not leased"
+                )));
+            }
+            inst.lease_expires_at_ms = Some(now_ms.saturating_add(lease_ms));
         }
         Event::Cancel { actor, reason } => {
             if matches!(state.status, RunStatus::Succeeded | RunStatus::Failed) {

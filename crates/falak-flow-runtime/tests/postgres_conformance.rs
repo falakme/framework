@@ -112,7 +112,7 @@ async fn postgres_flow_store_conformance_atomic_effects_and_replay() {
         .batch(
             &ctx,
             vec![Statement::new(
-                "INSERT INTO tickets (id, title, body, status, owner_id, version, created_at, updated_at) VALUES ($1, 'PG test', 'body', 'open', $2, 1, 1000, 1000)",
+                "INSERT INTO tickets (id, title, body, status, owner_id, version, created_at, updated_at) VALUES ($1, 'PG test', 'body', 'open', $2, 1, now(), now())",
                 vec![
                     Value::Uuid(*ticket_uuid.as_bytes()),
                     Value::Uuid(*owner_uuid.as_bytes()),
