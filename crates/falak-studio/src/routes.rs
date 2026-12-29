@@ -77,7 +77,9 @@ pub fn router(studio: Shared) -> Router {
             "/studio.css",
             get(|| async { asset(STYLE, "text/css; charset=utf-8") }),
         )
+        .route("/branding.css", get(branding_css))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/api/branding", get(branding_json))
         .route("/api/login", post(login))
         .route("/api/oidc", post(oidc))
         .route("/api/logout", post(logout))
@@ -90,6 +92,16 @@ pub fn router(studio: Shared) -> Router {
             axum::routing::patch(update).delete(remove),
         )
         .route("/api/apps/{app}/{entity}/{id}/reveal", post(reveal))
+        .route("/api/apps/{app}/flow/plans", get(flow_plans))
+        .route(
+            "/api/apps/{app}/flow/plans/{name}/runs",
+            post(flow_start_run),
+        )
+        .route("/api/apps/{app}/flow/catalog", get(flow_catalog))
+        .route("/api/apps/{app}/flow/connectors", get(flow_connectors))
+        .route("/api/apps/{app}/flow/models/usage", get(flow_models_usage))
+        .route("/api/apps/{app}/flow/audit", get(flow_audit))
+        .route("/api/apps/{app}/flow/metrics", get(flow_metrics))
         .route("/api/apps/{app}/flow/runs", get(flow_runs))
         .route("/api/apps/{app}/flow/runs/{id}", get(flow_run_detail))
         .route(
@@ -99,6 +111,11 @@ pub fn router(studio: Shared) -> Router {
         .route(
             "/api/apps/{app}/flow/runs/{id}/cancel",
             post(flow_run_cancel),
+        )
+        .route("/api/apps/{app}/flow/runs/{id}/retry", post(flow_run_retry))
+        .route(
+            "/api/apps/{app}/flow/runs/{id}/signals",
+            post(flow_run_signal),
         )
         .route("/api/apps/{app}/flow/tasks", get(flow_tasks))
         .route(
@@ -548,6 +565,20 @@ async fn logout(State(studio): State<Shared>, headers: HeaderMap) -> Response {
     res.headers_mut()
         .insert(header::SET_COOKIE, set_cookie(&studio, "", 0));
     res
+}
+
+async fn branding_json(State(studio): State<Shared>) -> Response {
+    let body = serde_json::to_value(&studio.cfg.branding).unwrap_or(Value::Null);
+    reply(200, &body)
+}
+
+async fn branding_css(State(studio): State<Shared>) -> Response {
+    let mut r = studio.cfg.branding.to_css().into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/css; charset=utf-8"),
+    );
+    r
 }
 
 async fn me(State(studio): State<Shared>, headers: HeaderMap) -> Response {
@@ -1120,6 +1151,189 @@ async fn flow_effect_resolve(
             &app,
             "POST",
             &format!("/flow/v1/effects/{id}/resolve"),
+            vec![],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_get_proxy(studio: Shared, headers: HeaderMap, app: String, path: String) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, false)?;
+        let (code, out) = app_call(&studio, &who.sid, &app, "GET", &path, vec![], None).await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_plans(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    flow_get_proxy(studio, headers, app, "/flow/v1/plans".into()).await
+}
+
+async fn flow_catalog(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    flow_get_proxy(studio, headers, app, "/flow/v1/catalog".into()).await
+}
+
+async fn flow_connectors(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    flow_get_proxy(studio, headers, app, "/flow/v1/connectors".into()).await
+}
+
+async fn flow_models_usage(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    flow_get_proxy(
+        studio,
+        headers,
+        app,
+        format!("/flow/v1/models/usage?limit={limit}"),
+    )
+    .await
+}
+
+async fn flow_audit(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    flow_get_proxy(
+        studio,
+        headers,
+        app,
+        format!("/flow/v1/audit?limit={limit}"),
+    )
+    .await
+}
+
+async fn flow_metrics(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    flow_get_proxy(studio, headers, app, "/flow/v1/metrics".into()).await
+}
+
+async fn flow_start_run(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, name)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&name) {
+            return Err(problem(400, "Not a flow name."));
+        }
+        audit(&studio, &who.label, "flow_start", &format!("{app}/{name}"))?;
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/plans/{name}/runs"),
+            vec![("idempotency-key", random_id())],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_run_retry(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a run id."));
+        }
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+        let step_id = payload
+            .get("step_id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        audit(
+            &studio,
+            &who.label,
+            "flow_retry",
+            &format!("{app}/{id}:{step_id}"),
+        )?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/runs/{id}/retry"),
+            vec![],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_run_signal(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a run id."));
+        }
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+        let signal = payload
+            .get("signal")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        audit(
+            &studio,
+            &who.label,
+            "flow_signal",
+            &format!("{app}/{id}:{signal}"),
+        )?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/runs/{id}/signals"),
             vec![],
             Some(payload),
         )

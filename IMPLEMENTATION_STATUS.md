@@ -17,8 +17,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 7 | Full Falak Office Compute integration (§7) | done |
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | done |
 | 9 | Complete CLI & updated generated clients (§11) | done |
-| 10 | Complete Studio automation interface & white-label branding (§10) | in progress |
-| 11 | Complete both reference apps & security governance suite (§12, §14) | pending |
+| 10 | Complete Studio automation interface & white-label branding (§10) | done |
+| 11 | Complete both reference apps & security governance suite (§12, §14) | in progress |
 | 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | pending |
 
 ## Detailed Requirements Checklist
@@ -99,9 +99,9 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Local mock server contract tests
 
 ### §10 Studio & white-label experience
-- [ ] `/flow/v1/{plans,catalog,connectors,models/usage,audit}`, `POST /flow/v1/runs/{id}/{retry,signals}`, sensitive-data redaction
-- [ ] `BrandingConfig` + `GET /api/branding`
-- [ ] Complete authenticated/CSRF/audited Studio proxies and CSP-safe UI
+- [x] `/flow/v1/{plans,catalog,connectors,models/usage,audit}`, `POST /flow/v1/runs/{id}/{retry,signals}`, sensitive-data redaction
+- [x] `BrandingConfig` + `GET /api/branding` + `GET /branding.css`
+- [x] Complete authenticated/CSRF/audited Studio proxies and CSP-safe UI
 
 ### §11 CLI & generated clients
 - [x] `falak flow init|list|check|catalog|graph|simulate|run|inspect|logs|cancel|retry|replay|test`

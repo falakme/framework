@@ -7,13 +7,16 @@
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/branding.css">
 </head>
 <body>
 <header>
   <div class="brand">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="#000" stroke-width="2"/><circle cx="12" cy="12" r="3.6" fill="#000"/></svg>
-    Falak <i>/</i> <span>Studio</span>
+    <img id="brand-logo" alt="" hidden>
+    <svg id="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3.6" fill="currentColor"/></svg>
+    <strong id="brand-name">Falak</strong> <i>/</i> <span id="brand-sub">Studio</span>
   </div>
+  <div id="custom-nav" class="custom-nav"></div>
   <div class="grow"></div>
   <span id="who"></span>
   <button id="logout" hidden>Sign out</button>

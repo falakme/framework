@@ -18,7 +18,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +38,166 @@ pub struct AppEntry {
     pub url: String,
 }
 
+/// Custom navigation link rendered in the Studio shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavItem {
+    pub label: String,
+    pub href: String,
+}
+
+/// Default modules enabled in Studio when none are explicitly configured.
+pub fn default_enabled_modules() -> Vec<String> {
+    vec![
+        "data".into(),
+        "approvals".into(),
+        "runs".into(),
+        "workflows".into(),
+        "models".into(),
+        "catalog".into(),
+        "connectors".into(),
+        "audit".into(),
+        "observatory".into(),
+    ]
+}
+
+/// White-label branding and navigation configuration for Falak Studio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrandingConfig {
+    #[serde(default = "default_brand_name")]
+    pub app_name: String,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default = "default_primary_color")]
+    pub primary_color: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_enabled_modules")]
+    pub enabled_modules: Vec<String>,
+    #[serde(default)]
+    pub custom_routes: Vec<NavItem>,
+}
+
+fn default_brand_name() -> String {
+    "Falak".into()
+}
+
+fn default_primary_color() -> String {
+    "#1d2a38".into()
+}
+
+fn default_accent_color() -> String {
+    "#3f566a".into()
+}
+
+fn default_font_family() -> String {
+    "\"Inter\", \"Geist\", ui-sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif".into()
+}
+
+impl Default for BrandingConfig {
+    fn default() -> Self {
+        Self {
+            app_name: default_brand_name(),
+            logo_url: None,
+            primary_color: default_primary_color(),
+            accent_color: default_accent_color(),
+            font_family: default_font_family(),
+            enabled_modules: default_enabled_modules(),
+            custom_routes: Vec::new(),
+        }
+    }
+}
+
+fn is_hex_color(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_font_family(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 240
+        && !s.to_ascii_lowercase().contains("url(")
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b' ' | b',' | b'-' | b'\'' | b'"' | b'_' | b'.')
+        })
+}
+
+fn is_safe_logo_url(url: &str) -> bool {
+    if url.starts_with('/') && !url.starts_with("//") {
+        return !url.bytes().any(|b| b.is_ascii_control());
+    }
+    if url.starts_with("https://") || url.starts_with("data:image/") {
+        return !url.bytes().any(|b| b.is_ascii_control());
+    }
+    false
+}
+
+fn is_safe_route_href(href: &str) -> bool {
+    if href.starts_with('/') && !href.starts_with("//") {
+        return !href.bytes().any(|b| b.is_ascii_control());
+    }
+    href.starts_with("https://") && !href.bytes().any(|b| b.is_ascii_control())
+}
+
+impl BrandingConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.app_name.trim().is_empty() || self.app_name.len() > 80 {
+            return Err("branding.app_name must be 1..=80 characters".into());
+        }
+        if !is_hex_color(&self.primary_color) {
+            return Err(format!(
+                "branding.primary_color `{}` must be a #RGB or #RRGGBB hex color",
+                self.primary_color
+            ));
+        }
+        if !is_hex_color(&self.accent_color) {
+            return Err(format!(
+                "branding.accent_color `{}` must be a #RGB or #RRGGBB hex color",
+                self.accent_color
+            ));
+        }
+        if !is_safe_font_family(&self.font_family) {
+            return Err("branding.font_family contains disallowed characters".into());
+        }
+        if let Some(logo) = &self.logo_url
+            && !logo.is_empty()
+            && !is_safe_logo_url(logo)
+        {
+            return Err(
+                "branding.logo_url must be a relative path, https://, or data:image/".into(),
+            );
+        }
+        for item in &self.custom_routes {
+            if item.label.trim().is_empty() || item.label.len() > 60 {
+                return Err("branding.custom_routes[].label must be 1..=60 characters".into());
+            }
+            if !is_safe_route_href(&item.href) {
+                return Err(format!(
+                    "branding.custom_routes[].href `{}` must be a relative path or https://",
+                    item.href
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Render a CSP-safe stylesheet served at `GET /branding.css`.
+    pub fn to_css(&self) -> String {
+        format!(
+            ":root {{\n  --brand-primary: {};\n  --brand-accent: {};\n  --slate: {};\n  --focus: {};\n  --sans: {};\n}}\n",
+            self.primary_color,
+            self.accent_color,
+            self.accent_color,
+            self.accent_color,
+            self.font_family,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub office_url: String,
@@ -45,6 +205,9 @@ pub struct Config {
     /// Mark the cookie `Secure`. On whenever Studio is served over https.
     #[serde(default)]
     pub cookie_secure: bool,
+    /// Optional white-label branding and navigation configuration.
+    #[serde(default)]
+    pub branding: BrandingConfig,
 }
 
 impl Config {
@@ -72,6 +235,7 @@ impl Config {
                 return Err(format!("`{}` is not an app name", a.name));
             }
         }
+        self.branding.validate()?;
         Ok(())
     }
 }
@@ -294,6 +458,7 @@ mod tests {
                 url: "http://127.0.0.1:1".into(),
             }],
             cookie_secure: true,
+            branding: BrandingConfig::default(),
         };
         assert!(ok.validate().is_ok());
         let mut bad = ok.clone();

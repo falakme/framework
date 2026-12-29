@@ -22,7 +22,7 @@ pub use adapters::PostgresFlowStore;
 #[cfg(feature = "sqlite")]
 pub use adapters::SqliteFlowStore;
 pub use adapters::{CoreCommandOperation, OfficeComputeBridge, OfficeJobOperation};
-pub use api::{FlowApiState, flow_router};
+pub use api::{FlowApiState, flow_router, redact_json, redact_json_str};
 pub use approval::{DecisionRequest, DecisionResult, PendingTask};
 pub use connectors::{
     ConnectorConfig, ConnectorRuntime, ConnectorsConfig, FlowMapOperation, FlowSubflowOperation,

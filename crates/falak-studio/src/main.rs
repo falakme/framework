@@ -50,7 +50,12 @@ async fn run() -> Result<(), String> {
                     other => return Err(format!("unknown option `{other}`\n{}", usage())),
                 }
             }
-            let cfg = Config::load(&config.ok_or_else(usage)?)?;
+            let mut cfg = Config::load(&config.ok_or_else(usage)?)?;
+            if let Ok(raw) = std::env::var("FALAK_STUDIO_BRANDING") {
+                cfg.branding = serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid FALAK_STUDIO_BRANDING JSON: {e}"))?;
+                cfg.branding.validate()?;
+            }
             let audit = Audit::open(Some(data.join("audit.jsonl")))?;
             let studio = Arc::new(Studio::new(cfg, audit));
             let socket = tokio::net::TcpListener::bind((bind.as_str(), listen))

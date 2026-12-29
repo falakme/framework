@@ -10,7 +10,7 @@ use axum::{
     routing::{get, patch, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use falak_studio::{AppEntry, Audit, Config, Studio, router};
+use falak_studio::{AppEntry, Audit, BrandingConfig, Config, NavItem, Studio, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -151,6 +151,44 @@ async fn fake_app(seen: Arc<Mutex<Seen>>) -> String {
                 },
             )),
         )
+        .route(
+            "/flow/v1/plans",
+            get(|| async {
+                Json(json!({"plans": [{"flow_name": "demo", "revision": 1, "plan_hash": "abc", "mermaid": "flowchart TD\n  a --> b"}]}))
+            }),
+        )
+        .route(
+            "/flow/v1/plans/{name}/runs",
+            post(|| async { (StatusCode::ACCEPTED, Json(json!({"run_id": "run-1", "status": "queued"}))) }),
+        )
+        .route(
+            "/flow/v1/catalog",
+            get(|| async { Json(json!({"operations": [{"name": "core.command", "version": "1.0.0"}]})) }),
+        )
+        .route(
+            "/flow/v1/connectors",
+            get(|| async { Json(json!({"connectors": [{"name": "crm", "kind": "http", "secret_configured": true}]})) }),
+        )
+        .route(
+            "/flow/v1/models/usage",
+            get(|| async { Json(json!({"total_calls": 2, "total_input_tokens": 100, "total_output_tokens": 50, "total_cost_microcents": 300, "by_binding": {}, "calls": []})) }),
+        )
+        .route(
+            "/flow/v1/audit",
+            get(|| async { Json(json!({"events": [{"run_id": "run-1", "kind": "step_completed", "seq": 1}]})) }),
+        )
+        .route(
+            "/flow/v1/metrics",
+            get(|| async { Json(json!({"runs_running": 1, "runs_waiting": 0})) }),
+        )
+        .route(
+            "/flow/v1/runs/{id}/retry",
+            post(|| async { Json(json!({"run_id": "run-1", "status": "running"})) }),
+        )
+        .route(
+            "/flow/v1/runs/{id}/signals",
+            post(|| async { Json(json!({"run_id": "run-1", "status": "running"})) }),
+        )
         .with_state(seen);
     serve(app).await
 }
@@ -179,6 +217,16 @@ async fn env() -> Env {
                 url: app_url,
             }],
             cookie_secure: false,
+            branding: BrandingConfig {
+                app_name: "AcmeOps".into(),
+                primary_color: "#0f172a".into(),
+                accent_color: "#2563eb".into(),
+                custom_routes: vec![NavItem {
+                    label: "Docs".into(),
+                    href: "https://docs.example.test".into(),
+                }],
+                ..BrandingConfig::default()
+            },
         },
         Audit::open(Some(audit_path.clone())).unwrap(),
     );
@@ -721,4 +769,226 @@ async fn the_number_of_open_sessions_is_capped() {
         assert_eq!(login().await.status, StatusCode::OK);
     }
     assert_eq!(login().await.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn branding_endpoints_are_public_csp_safe_and_validated() {
+    let e = env().await;
+    let r = send(&e, "GET", "/api/branding", None, None, None, None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["app_name"], "AcmeOps");
+    assert_eq!(r.body["accent_color"], "#2563eb");
+
+    let css_res = e
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/branding.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(css_res.status(), StatusCode::OK);
+    assert_eq!(
+        css_res.headers()[header::CONTENT_TYPE],
+        "text/css; charset=utf-8"
+    );
+    let css = String::from_utf8(
+        css_res
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(css.contains("--brand-primary: #0f172a;"));
+    assert!(css.contains("--brand-accent: #2563eb;"));
+
+    let bad = BrandingConfig {
+        primary_color: "red; background:url(x)".into(),
+        ..BrandingConfig::default()
+    };
+    assert!(bad.validate().is_err());
+    let bad = BrandingConfig {
+        logo_url: Some("javascript:alert(1)".into()),
+        ..BrandingConfig::default()
+    };
+    assert!(bad.validate().is_err());
+    let mut bad = BrandingConfig::default();
+    bad.custom_routes.push(NavItem {
+        label: "Bad".into(),
+        href: "javascript:alert(1)".into(),
+    });
+    assert!(bad.validate().is_err());
+}
+
+#[tokio::test]
+async fn flow_automation_proxies_enforce_auth_csrf_and_audit() {
+    let e = env().await;
+    for path in [
+        "/api/apps/notes/flow/plans",
+        "/api/apps/notes/flow/catalog",
+        "/api/apps/notes/flow/connectors",
+        "/api/apps/notes/flow/models/usage",
+        "/api/apps/notes/flow/audit",
+        "/api/apps/notes/flow/metrics",
+    ] {
+        assert_eq!(
+            send(&e, "GET", path, None, None, None, None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let (cookie, csrf) = sign_in(&e).await;
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/plans",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["plans"][0]["flow_name"],
+        "demo"
+    );
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/catalog",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["operations"][0]["name"],
+        "core.command"
+    );
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/connectors",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["connectors"][0]["name"],
+        "crm"
+    );
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/models/usage",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["total_cost_microcents"],
+        300
+    );
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/audit",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["events"][0]["kind"],
+        "step_completed"
+    );
+    assert_eq!(
+        send(
+            &e,
+            "GET",
+            "/api/apps/notes/flow/metrics",
+            Some(&cookie),
+            None,
+            None,
+            None
+        )
+        .await
+        .body["runs_running"],
+        1
+    );
+
+    // Mutating Flow routes require CSRF token and are audited.
+    assert_eq!(
+        send(
+            &e,
+            "POST",
+            "/api/apps/notes/flow/plans/demo/runs",
+            Some(&cookie),
+            None,
+            None,
+            Some(json!({"input": {}}))
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &e,
+            "POST",
+            "/api/apps/notes/flow/plans/demo/runs",
+            Some(&cookie),
+            Some(&csrf),
+            None,
+            Some(json!({"input": {}}))
+        )
+        .await
+        .status,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send(
+            &e,
+            "POST",
+            "/api/apps/notes/flow/runs/run-1/retry",
+            Some(&cookie),
+            Some(&csrf),
+            None,
+            Some(json!({"step_id": "s1"}))
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &e,
+            "POST",
+            "/api/apps/notes/flow/runs/run-1/signals",
+            Some(&cookie),
+            Some(&csrf),
+            None,
+            Some(json!({"signal": "paid", "payload": {}}))
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let log = std::fs::read_to_string(&e.audit).unwrap();
+    assert!(
+        log.contains("flow_start") && log.contains("flow_retry") && log.contains("flow_signal")
+    );
+    assert!(Audit::verify(&e.audit).unwrap() >= 4);
 }

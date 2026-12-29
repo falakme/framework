@@ -78,6 +78,8 @@ enum DriverStack {
 struct FlowHandle {
     store: Arc<dyn falak_flow_runtime::FlowStore>,
     coordinator: falak_flow_runtime::FlowCoordinator,
+    registry: Arc<RwLock<falak_flow_runtime::OperationRegistry>>,
+    connectors: Arc<falak_flow_runtime::ConnectorsConfig>,
 }
 
 #[derive(Clone)]
@@ -600,7 +602,9 @@ fn build_router(stack: &Stack, ir: &Ir) -> Router {
                 ir.app.name.clone(),
                 fs.store.clone(),
                 stack.authenticator.clone(),
-            );
+            )
+            .with_registry(fs.registry.clone())
+            .with_connectors(fs.connectors.clone());
             router.merge(falak_flow_runtime::flow_router(api_state))
         }
         None => router,
@@ -813,7 +817,7 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         falak_flow_runtime::register_connectors(
             &mut reg,
             falak_flow_runtime::ConnectorRuntime {
-                config: connectors_cfg,
+                config: connectors_cfg.clone(),
                 limiter: falak_flow_runtime::RateLimiter::default(),
                 ir: Arc::new(first.ir.clone()),
                 driver: conn_driver,
@@ -857,7 +861,7 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         let coordinator = falak_flow_runtime::FlowCoordinator::new(
             first.ir.app.name.clone(),
             store.clone(),
-            reg_arc,
+            reg_arc.clone(),
         );
         let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
         coordinator
@@ -865,7 +869,12 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
             .await
             .map_err(|e| format!("cannot publish Flow plans: {e}"))?;
         tokio::spawn(coordinator.clone().run_loop(flow_shutdown_rx));
-        stack.flow = Some(FlowHandle { store, coordinator });
+        stack.flow = Some(FlowHandle {
+            store,
+            coordinator,
+            registry: reg_arc,
+            connectors: connectors_cfg,
+        });
         println!("  Flow:    /flow/v1/ ({} flow(s))", plans.len());
     }
 
