@@ -442,6 +442,7 @@ async fn tenant_isolation_upgrade_pinning_reconciliation_and_schedules() {
             "eff:1",
             "record_category",
             "{}",
+            "digest-eff-1",
             2_100,
         )
         .await

@@ -1,8 +1,8 @@
 //! Core command operation adapter (`core.command@1.0.0`).
 //!
 //! Enforces entity policy using the run's verified principal (never bypasses policy)
-//! and persists a logical effect intent before executing the mutation so a crash
-//! between database write and step commit never duplicates the business write.
+//! and executes local Core SQL mutations together with the durable `succeeded` effect
+//! receipt in a single database transaction so a crash can never duplicate a write.
 
 use std::sync::Arc;
 
@@ -17,17 +17,20 @@ use falak_core::{
     sql::{Dialect, Request, Scope, WriteContext},
     values::parse_uuid,
 };
-use falak_flow::{Descriptor, ErrorClass, StepError, catalog::builtins as builtin_descriptors};
+use falak_flow::{
+    Descriptor, ErrorClass, StepError,
+    catalog::builtins as builtin_descriptors,
+    plan::{canonical_json_bytes, sha256_hex},
+};
 use falak_runtime_native::{NativeDriver, json::json_to_driver_value};
-use serde_json::{Value as JsonValue, json};
+use serde_json::Value as JsonValue;
 
 use crate::{
-    effects::EffectStatus,
     registry::{Operation, StepContext, StepFuture},
-    store::FlowStore,
+    store::{FlowStore, StoreError},
 };
 
-/// Invokes a compiled Falak Core command under policy and durable effect deduplication.
+/// Invokes a compiled Falak Core command under policy and atomic effect deduplication.
 pub struct CoreCommandOperation {
     descriptor: Descriptor,
     ir: Arc<Ir>,
@@ -68,33 +71,6 @@ impl Operation for CoreCommandOperation {
                     )
                 })?;
 
-            // Check durable effect intent first: if already succeeded, return recorded output.
-            let payload_json = input.to_string();
-            let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
-            let (effect, inserted) = self
-                .store
-                .record_effect_intent(
-                    &ctx.app,
-                    &ctx.tenant,
-                    &ctx.run_id,
-                    &ctx.step_id,
-                    &ctx.effect_key,
-                    cmd_name,
-                    &payload_json,
-                    now_ms,
-                )
-                .await
-                .map_err(|e| {
-                    StepError::new(ErrorClass::Temporary, "effect_store", e.to_string())
-                })?;
-            if !inserted
-                && effect.status == EffectStatus::Succeeded
-                && let Some(out_str) = &effect.output_json
-                && let Ok(out) = serde_json::from_str::<JsonValue>(out_str)
-            {
-                return Ok(out);
-            }
-
             let command = self
                 .ir
                 .commands
@@ -132,17 +108,6 @@ impl Operation for CoreCommandOperation {
             };
             let access = authorize(entity, action, Some(&principal));
             if access.is_denied() {
-                let _ = self
-                    .store
-                    .settle_effect(
-                        &ctx.app,
-                        &ctx.effect_key,
-                        EffectStatus::Resolved,
-                        Some("denied"),
-                        None,
-                        now_ms,
-                    )
-                    .await;
                 return Err(StepError::new(
                     ErrorClass::AccessDenied,
                     "policy_denied",
@@ -170,13 +135,14 @@ impl Operation for CoreCommandOperation {
                 scope: &scope,
             };
 
-            // Extract target id from input["id"], input["ticket"]["id"], input["record"]["id"], or input["target_id"].
+            // Extract target id from input["id"], input["ticket"]["id"], input["record"]["id"], input["bid"]["id"], input["case"]["id"], or input["target_id"].
             let id_str = input
                 .get("id")
                 .and_then(JsonValue::as_str)
                 .or_else(|| input.pointer("/ticket/id").and_then(JsonValue::as_str))
                 .or_else(|| input.pointer("/record/id").and_then(JsonValue::as_str))
                 .or_else(|| input.pointer("/bid/id").and_then(JsonValue::as_str))
+                .or_else(|| input.pointer("/case/id").and_then(JsonValue::as_str))
                 .or_else(|| input.get("target_id").and_then(JsonValue::as_str));
 
             let mut inputs: Vec<(String, Value)> = Vec::new();
@@ -254,52 +220,42 @@ impl Operation for CoreCommandOperation {
                 principal: Some(principal),
                 request_id: ctx.effect_key.clone(),
             };
-            self.store
-                .settle_effect(
+            let payload_bytes = canonical_json_bytes(&input);
+            let payload_json = String::from_utf8(payload_bytes.clone()).unwrap_or_default();
+            let payload_digest = sha256_hex(&payload_bytes);
+            let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
+
+            let outcome = self
+                .store
+                .execute_atomic_core_command(
                     &ctx.app,
+                    &ctx.tenant,
+                    &ctx.run_id,
+                    &ctx.step_id,
                     &ctx.effect_key,
-                    EffectStatus::Dispatched,
-                    None,
-                    None,
+                    cmd_name,
+                    &payload_json,
+                    &payload_digest,
+                    &req_ctx,
+                    vec![stmts],
                     now_ms,
                 )
                 .await
-                .map_err(|e| {
-                    StepError::new(ErrorClass::Temporary, "effect_store", e.to_string())
-                })?;
-
-            let outcomes = self
-                .driver
-                .batch(&req_ctx, vec![stmts])
-                .await
-                .map_err(|e| {
-                    StepError::new(
+                .map_err(|e| match e {
+                    StoreError::Conflict(m) => {
+                        StepError::new(ErrorClass::InvalidInput, "effect_conflict", m)
+                    }
+                    StoreError::Forbidden(m) => {
+                        StepError::new(ErrorClass::AccessDenied, "policy_denied", m)
+                    }
+                    other => StepError::new(
                         ErrorClass::Temporary,
-                        "core_write_error",
-                        e.public_message(),
-                    )
+                        "atomic_core_write_error",
+                        other.to_string(),
+                    ),
                 })?;
 
-            let rows_affected: u64 = outcomes.iter().map(|o| o.rows_affected).sum();
-            let output = json!({
-                "command": cmd_name,
-                "applied": rows_affected > 0,
-                "rows_affected": rows_affected,
-                "effect_key": ctx.effect_key,
-            });
-            let out_str = output.to_string();
-            let _ = self
-                .store
-                .settle_effect(
-                    &ctx.app,
-                    &ctx.effect_key,
-                    EffectStatus::Succeeded,
-                    Some(&format!("rows:{rows_affected}")),
-                    Some(&out_str),
-                    falak_contracts::support::wall_clock_micros() / 1_000,
-                )
-                .await;
-            Ok(output)
+            Ok(outcome.output)
         })
     }
 }

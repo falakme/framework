@@ -1,6 +1,12 @@
 //! PostgreSQL durable [`FlowStore`] adapter with `FOR UPDATE SKIP LOCKED` claims.
 
-use falak_driver_postgres::PostgresDriver;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
+
+use falak_contracts::{driver::Statement, identity::RequestContext};
+use falak_driver_postgres::{PostgresDriver, convert::bind_statement};
 use falak_flow::{
     FlowPlan, StepError,
     plan::{canonical_json_bytes, sha256_hex},
@@ -9,15 +15,16 @@ use falak_flow::{
         WaitDecision, WaitStatus, apply,
     },
 };
-use serde_json::Value as JsonValue;
+use serde_json::{Value as JsonValue, json};
 use sqlx::{PgPool, Row};
 
 use crate::{
     approval::{DecisionResult, PendingTask, caller_has_role},
     effects::{EffectRecord, EffectStatus, ReconciliationOutcome},
     store::{
-        AcceptTriggerRequest, AcceptTriggerResult, ClaimedStep, FlowStore, MetricsSnapshot,
-        RunDetail, RunSummary, StoreError, StoreFuture,
+        AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome,
+        AuditEventView, ClaimedStep, DeploymentSummary, FlowStore, MetricsSnapshot,
+        ModelCallRecord, RunDetail, RunSummary, StoreError, StoreFuture,
     },
     triggers::CronExpr,
 };
@@ -34,27 +41,56 @@ const PG_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS falak_flow_waits (wait_id TEXT NOT NULL PRIMARY KEY, app TEXT NOT NULL, tenant TEXT NOT NULL, run_id TEXT NOT NULL, flow_name TEXT NOT NULL, flow_revision INTEGER NOT NULL, step_id TEXT NOT NULL, role TEXT NOT NULL, subject_digest TEXT NOT NULL, subject_revision BIGINT NOT NULL, subject_json TEXT NOT NULL, deadline_ms BIGINT NOT NULL, status TEXT NOT NULL, actor TEXT, decided_at_ms BIGINT)",
     "CREATE INDEX IF NOT EXISTS idx_flow_waits_pending ON falak_flow_waits (app, tenant, status, deadline_ms)",
     "CREATE TABLE IF NOT EXISTS falak_flow_decision_receipts (app TEXT NOT NULL, wait_id TEXT NOT NULL, request_key TEXT NOT NULL, status TEXT NOT NULL, actor TEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (app, wait_id, request_key))",
-    "CREATE TABLE IF NOT EXISTS falak_flow_effects (effect_id TEXT NOT NULL PRIMARY KEY, logical_key TEXT NOT NULL, app TEXT NOT NULL, tenant TEXT NOT NULL, run_id TEXT NOT NULL, step_id TEXT NOT NULL, target TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, remote_receipt TEXT, output_json TEXT, evidence TEXT, resolved_by TEXT, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL, UNIQUE (app, logical_key))",
+    "CREATE TABLE IF NOT EXISTS falak_flow_effects (effect_id TEXT NOT NULL PRIMARY KEY, logical_key TEXT NOT NULL, app TEXT NOT NULL, tenant TEXT NOT NULL, run_id TEXT NOT NULL, step_id TEXT NOT NULL, target TEXT NOT NULL, payload_json TEXT NOT NULL, payload_digest TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, remote_receipt TEXT, output_json TEXT, evidence TEXT, resolved_by TEXT, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL, UNIQUE (app, logical_key))",
     "CREATE TABLE IF NOT EXISTS falak_flow_budget_entries (app TEXT NOT NULL, scope TEXT NOT NULL, reservation_id TEXT NOT NULL, cap_microcents BIGINT NOT NULL, amount_microcents BIGINT NOT NULL, status TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (app, scope, reservation_id))",
     "CREATE TABLE IF NOT EXISTS falak_flow_run_events (app TEXT NOT NULL, run_id TEXT NOT NULL, seq BIGINT NOT NULL, at_ms BIGINT NOT NULL, kind TEXT NOT NULL, step_id TEXT, detail TEXT NOT NULL, PRIMARY KEY (run_id, seq))",
     "CREATE TABLE IF NOT EXISTS falak_flow_schedules (app TEXT NOT NULL, flow_name TEXT NOT NULL, cron TEXT NOT NULL, next_run_ms BIGINT NOT NULL, last_fired_ms BIGINT, PRIMARY KEY (app, flow_name))",
     "CREATE TABLE IF NOT EXISTS falak_flow_cursors (app TEXT NOT NULL, consumer TEXT NOT NULL, last_seq BIGINT NOT NULL, PRIMARY KEY (app, consumer))",
     "CREATE TABLE IF NOT EXISTS falak_flow_webhook_nonces (app TEXT NOT NULL, binding TEXT NOT NULL, nonce TEXT NOT NULL, seen_at_ms BIGINT NOT NULL, PRIMARY KEY (app, binding, nonce))",
+    "CREATE TABLE IF NOT EXISTS falak_flow_model_calls (call_id TEXT NOT NULL PRIMARY KEY, app TEXT NOT NULL, tenant TEXT NOT NULL, run_id TEXT NOT NULL, step_id TEXT NOT NULL, binding TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, prompt_revision TEXT NOT NULL, input_tokens BIGINT NOT NULL, output_tokens BIGINT NOT NULL, cost_microcents BIGINT NOT NULL, status TEXT NOT NULL, request_digest TEXT NOT NULL, response_json TEXT NOT NULL, created_at_ms BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_flow_model_calls_app_run ON falak_flow_model_calls (app, run_id, created_at_ms DESC)",
+    "CREATE TABLE IF NOT EXISTS falak_flow_artifacts (app TEXT NOT NULL, tenant TEXT NOT NULL, artifact_id TEXT NOT NULL, version BIGINT NOT NULL, sha256 TEXT NOT NULL, media_type TEXT NOT NULL, size_bytes BIGINT NOT NULL, scan_status TEXT NOT NULL, storage_key TEXT NOT NULL, filename TEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (app, tenant, artifact_id, version))",
 ];
+
+type PlanCache = Arc<RwLock<HashMap<(String, String, u32), Arc<FlowPlan>>>>;
 
 /// PostgreSQL-backed durable Flow store sharing the app's [`PostgresDriver`].
 #[derive(Clone)]
 pub struct PostgresFlowStore {
     driver: PostgresDriver,
+    plan_cache: PlanCache,
 }
 
 impl PostgresFlowStore {
     pub fn new(driver: PostgresDriver) -> Self {
-        Self { driver }
+        Self {
+            driver,
+            plan_cache: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
 
     fn pool(&self) -> &PgPool {
         self.driver.pool()
+    }
+
+    fn cached_plan(&self, app: &str, flow_name: &str, revision: u32) -> Option<FlowPlan> {
+        self.plan_cache
+            .read()
+            .ok()
+            .and_then(|c| {
+                c.get(&(app.to_string(), flow_name.to_string(), revision))
+                    .cloned()
+            })
+            .map(|p| (*p).clone())
+    }
+
+    fn cache_plan(&self, app: &str, plan: &FlowPlan) {
+        if let Ok(mut c) = self.plan_cache.write() {
+            c.insert(
+                (app.to_string(), plan.name.clone(), plan.revision),
+                Arc::new(plan.clone()),
+            );
+        }
     }
 }
 
@@ -292,9 +328,23 @@ impl FlowStore for PostgresFlowStore {
             for stmt in PG_SCHEMA {
                 sqlx::query(stmt).execute(&mut *tx).await.map_err(db_err)?;
             }
+            // Schema v2 upgrade: add payload_digest to pre-existing v1 falak_flow_effects tables.
+            sqlx::query(
+                "ALTER TABLE falak_flow_effects ADD COLUMN IF NOT EXISTS payload_digest TEXT NOT NULL DEFAULT ''",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
             let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
             sqlx::query(
                 "INSERT INTO falak_flow_schema_migrations (version, applied_at_ms) VALUES (1, $1) ON CONFLICT (version) DO NOTHING",
+            )
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            sqlx::query(
+                "INSERT INTO falak_flow_schema_migrations (version, applied_at_ms) VALUES (2, $1) ON CONFLICT (version) DO NOTHING",
             )
             .bind(now_ms)
             .execute(&mut *tx)
@@ -342,6 +392,7 @@ impl FlowStore for PostgresFlowStore {
             .await
             .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;
+            self.cache_plan(app, plan);
             Ok(())
         })
     }
@@ -353,6 +404,9 @@ impl FlowStore for PostgresFlowStore {
         revision: u32,
     ) -> StoreFuture<'a, Option<FlowPlan>> {
         Box::pin(async move {
+            if let Some(plan) = self.cached_plan(app, flow_name, revision) {
+                return Ok(Some(plan));
+            }
             let row = sqlx::query(
                 "SELECT plan_json FROM falak_flow_deployments WHERE app = $1 AND flow_name = $2 AND revision = $3",
             )
@@ -365,10 +419,10 @@ impl FlowStore for PostgresFlowStore {
             match row {
                 Some(r) => {
                     let json: String = r.get(0);
-                    Ok(Some(
-                        serde_json::from_str(&json)
-                            .map_err(|e| StoreError::Storage(e.to_string()))?,
-                    ))
+                    let plan: FlowPlan = serde_json::from_str(&json)
+                        .map_err(|e| StoreError::Storage(e.to_string()))?;
+                    self.cache_plan(app, &plan);
+                    Ok(Some(plan))
                 }
                 None => Ok(None),
             }
@@ -987,12 +1041,13 @@ impl FlowStore for PostgresFlowStore {
         logical_key: &'a str,
         target: &'a str,
         payload_json: &'a str,
+        payload_digest: &'a str,
         now_ms: i64,
     ) -> StoreFuture<'a, (EffectRecord, bool)> {
         Box::pin(async move {
             let mut tx = self.pool().begin().await.map_err(db_err)?;
             if let Some(row) = sqlx::query(
-                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND logical_key = $2",
+                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND logical_key = $2 FOR UPDATE",
             )
             .bind(app)
             .bind(logical_key)
@@ -1000,8 +1055,22 @@ impl FlowStore for PostgresFlowStore {
             .await
             .map_err(db_err)?
             {
+                let rec = effect_from_pg_row(&row);
                 tx.commit().await.map_err(db_err)?;
-                return Ok((effect_from_pg_row(&row), false));
+                if !rec.payload_digest.is_empty()
+                    && !payload_digest.is_empty()
+                    && rec.payload_digest != payload_digest
+                {
+                    return Err(StoreError::Conflict(format!(
+                        "effect `{logical_key}` payload digest mismatch"
+                    )));
+                }
+                if rec.status == EffectStatus::Uncertain {
+                    return Err(StoreError::Conflict(format!(
+                        "effect `{logical_key}` outcome is uncertain; reconcile before retrying"
+                    )));
+                }
+                return Ok((rec, false));
             }
             let rec = EffectRecord {
                 effect_id: uuid::Uuid::new_v4().to_string(),
@@ -1012,6 +1081,7 @@ impl FlowStore for PostgresFlowStore {
                 step_id: step_id.to_string(),
                 target: target.to_string(),
                 payload_json: payload_json.to_string(),
+                payload_digest: payload_digest.to_string(),
                 status: EffectStatus::Pending,
                 remote_receipt: None,
                 output_json: None,
@@ -1021,7 +1091,7 @@ impl FlowStore for PostgresFlowStore {
                 updated_at_ms: now_ms,
             };
             sqlx::query(
-                "INSERT INTO falak_flow_effects (effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, status, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)",
+                "INSERT INTO falak_flow_effects (effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11)",
             )
             .bind(&rec.effect_id)
             .bind(&rec.logical_key)
@@ -1031,6 +1101,7 @@ impl FlowStore for PostgresFlowStore {
             .bind(&rec.step_id)
             .bind(&rec.target)
             .bind(&rec.payload_json)
+            .bind(&rec.payload_digest)
             .bind(now_ms)
             .bind(now_ms)
             .execute(&mut *tx)
@@ -1038,6 +1109,644 @@ impl FlowStore for PostgresFlowStore {
             .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;
             Ok((rec, true))
+        })
+    }
+
+    fn execute_atomic_core_command<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        logical_key: &'a str,
+        target: &'a str,
+        payload_json: &'a str,
+        payload_digest: &'a str,
+        req_ctx: &'a RequestContext,
+        statements: Vec<Statement>,
+        now_ms: i64,
+    ) -> StoreFuture<'a, AtomicCommandOutcome> {
+        Box::pin(async move {
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind(format!("{app}:{logical_key}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            if let Some(row) = sqlx::query(
+                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND logical_key = $2 FOR UPDATE",
+            )
+            .bind(app)
+            .bind(logical_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            {
+                let rec = effect_from_pg_row(&row);
+                if !rec.payload_digest.is_empty()
+                    && !payload_digest.is_empty()
+                    && rec.payload_digest != payload_digest
+                {
+                    return Err(StoreError::Conflict(format!(
+                        "effect `{logical_key}` already recorded with a different payload digest"
+                    )));
+                }
+                if rec.status == EffectStatus::Uncertain {
+                    return Err(StoreError::Conflict(format!(
+                        "effect `{logical_key}` outcome is uncertain; reconcile before retrying"
+                    )));
+                }
+                if rec.status == EffectStatus::Succeeded
+                    && let Some(out_str) = &rec.output_json
+                    && let Ok(output) = serde_json::from_str::<JsonValue>(out_str)
+                {
+                    let rows_affected = output
+                        .get("rows_affected")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0);
+                    tx.commit().await.map_err(db_err)?;
+                    return Ok(AtomicCommandOutcome {
+                        effect: rec,
+                        output,
+                        rows_affected,
+                        replayed: true,
+                    });
+                }
+            }
+
+            // Set PostgreSQL Row-Level Security session variables inside this transaction.
+            let rls_tenant = req_ctx
+                .principal
+                .as_ref()
+                .and_then(|p| p.tenant.as_deref())
+                .unwrap_or("");
+            let rls_subject = req_ctx
+                .principal
+                .as_ref()
+                .map(|p| p.subject.as_str())
+                .unwrap_or("");
+            let rls_roles = req_ctx
+                .principal
+                .as_ref()
+                .map(|p| p.roles.join(","))
+                .unwrap_or_default();
+            sqlx::query(
+                "SELECT set_config('falak.tenant_id', $1, true), set_config('falak.subject', $2, true), set_config('falak.roles', $3, true)",
+            )
+            .bind(rls_tenant)
+            .bind(rls_subject)
+            .bind(rls_roles)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            let mut rows_affected = 0_u64;
+            for stmt in &statements {
+                let args = bind_statement(stmt);
+                let res = sqlx::query_with(&stmt.sql, args)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                rows_affected = rows_affected.saturating_add(res.rows_affected());
+            }
+
+            let output = json!({
+                "command": target,
+                "applied": rows_affected > 0,
+                "rows_affected": rows_affected,
+                "effect_key": logical_key,
+            });
+            let out_str = output.to_string();
+            let receipt = format!("rows:{rows_affected}");
+            let effect_id = uuid::Uuid::new_v4().to_string();
+
+            sqlx::query(
+                "INSERT INTO falak_flow_effects (effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, created_at_ms, updated_at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'succeeded', $10, $11, $12, $13) \
+                 ON CONFLICT (app, logical_key) DO UPDATE SET status = 'succeeded', payload_digest = EXCLUDED.payload_digest, remote_receipt = EXCLUDED.remote_receipt, output_json = EXCLUDED.output_json, updated_at_ms = EXCLUDED.updated_at_ms",
+            )
+            .bind(&effect_id)
+            .bind(logical_key)
+            .bind(app)
+            .bind(tenant)
+            .bind(run_id)
+            .bind(step_id)
+            .bind(target)
+            .bind(payload_json)
+            .bind(payload_digest)
+            .bind(&receipt)
+            .bind(&out_str)
+            .bind(now_ms)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            let saved = sqlx::query(
+                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND logical_key = $2",
+            )
+            .bind(app)
+            .bind(logical_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let effect = effect_from_pg_row(&saved);
+            tx.commit().await.map_err(db_err)?;
+            Ok(AtomicCommandOutcome {
+                effect,
+                output,
+                rows_affected,
+                replayed: false,
+            })
+        })
+    }
+
+    fn renew_lease<'a>(
+        &'a self,
+        app: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        fencing_token: u64,
+        lease_ms: i64,
+        now_ms: i64,
+    ) -> StoreFuture<'a, bool> {
+        Box::pin(async move {
+            let new_expiry = now_ms.saturating_add(lease_ms);
+            let res = sqlx::query(
+                "UPDATE falak_flow_step_instances SET lease_expires_at_ms = $1 WHERE app = $2 AND run_id = $3 AND step_id = $4 AND status = 'leased' AND fencing_token = $5",
+            )
+            .bind(new_expiry)
+            .bind(app)
+            .bind(run_id)
+            .bind(step_id)
+            .bind(fencing_token as i64)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+            Ok(res.rows_affected() == 1)
+        })
+    }
+
+    fn record_model_call<'a>(&'a self, record: &'a ModelCallRecord) -> StoreFuture<'a, ()> {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO falak_flow_model_calls (call_id, app, tenant, run_id, step_id, binding, provider, model, prompt_revision, input_tokens, output_tokens, cost_microcents, status, request_digest, response_json, created_at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+                 ON CONFLICT (call_id) DO NOTHING",
+            )
+            .bind(&record.call_id)
+            .bind(&record.app)
+            .bind(&record.tenant)
+            .bind(&record.run_id)
+            .bind(&record.step_id)
+            .bind(&record.binding)
+            .bind(&record.provider)
+            .bind(&record.model)
+            .bind(&record.prompt_revision)
+            .bind(record.input_tokens as i64)
+            .bind(record.output_tokens as i64)
+            .bind(record.cost_microcents as i64)
+            .bind(&record.status)
+            .bind(&record.request_digest)
+            .bind(&record.response_json)
+            .bind(record.created_at_ms)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    fn list_model_calls<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: Option<&'a str>,
+        run_id: Option<&'a str>,
+        limit: usize,
+    ) -> StoreFuture<'a, Vec<ModelCallRecord>> {
+        Box::pin(async move {
+            let lim = limit.clamp(1, 500) as i64;
+            let rows = match (tenant, run_id) {
+                (Some(t), Some(r)) => {
+                    sqlx::query(
+                        "SELECT call_id, app, tenant, run_id, step_id, binding, provider, model, prompt_revision, input_tokens, output_tokens, cost_microcents, status, request_digest, response_json, created_at_ms FROM falak_flow_model_calls WHERE app = $1 AND tenant = $2 AND run_id = $3 ORDER BY created_at_ms DESC LIMIT $4",
+                    )
+                    .bind(app)
+                    .bind(t)
+                    .bind(r)
+                    .bind(lim)
+                    .fetch_all(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+                (Some(t), None) => {
+                    sqlx::query(
+                        "SELECT call_id, app, tenant, run_id, step_id, binding, provider, model, prompt_revision, input_tokens, output_tokens, cost_microcents, status, request_digest, response_json, created_at_ms FROM falak_flow_model_calls WHERE app = $1 AND tenant = $2 ORDER BY created_at_ms DESC LIMIT $3",
+                    )
+                    .bind(app)
+                    .bind(t)
+                    .bind(lim)
+                    .fetch_all(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+                (None, Some(r)) => {
+                    sqlx::query(
+                        "SELECT call_id, app, tenant, run_id, step_id, binding, provider, model, prompt_revision, input_tokens, output_tokens, cost_microcents, status, request_digest, response_json, created_at_ms FROM falak_flow_model_calls WHERE app = $1 AND run_id = $2 ORDER BY created_at_ms DESC LIMIT $3",
+                    )
+                    .bind(app)
+                    .bind(r)
+                    .bind(lim)
+                    .fetch_all(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+                (None, None) => {
+                    sqlx::query(
+                        "SELECT call_id, app, tenant, run_id, step_id, binding, provider, model, prompt_revision, input_tokens, output_tokens, cost_microcents, status, request_digest, response_json, created_at_ms FROM falak_flow_model_calls WHERE app = $1 ORDER BY created_at_ms DESC LIMIT $2",
+                    )
+                    .bind(app)
+                    .bind(lim)
+                    .fetch_all(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+            };
+            Ok(rows
+                .into_iter()
+                .map(|r| ModelCallRecord {
+                    call_id: r.get(0),
+                    app: r.get(1),
+                    tenant: r.get(2),
+                    run_id: r.get(3),
+                    step_id: r.get(4),
+                    binding: r.get(5),
+                    provider: r.get(6),
+                    model: r.get(7),
+                    prompt_revision: r.get(8),
+                    input_tokens: r.get::<i64, _>(9) as u64,
+                    output_tokens: r.get::<i64, _>(10) as u64,
+                    cost_microcents: r.get::<i64, _>(11) as u64,
+                    status: r.get(12),
+                    request_digest: r.get(13),
+                    response_json: r.get(14),
+                    created_at_ms: r.get(15),
+                })
+                .collect())
+        })
+    }
+
+    fn record_artifact<'a>(&'a self, meta: &'a ArtifactMeta) -> StoreFuture<'a, ()> {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO falak_flow_artifacts (app, tenant, artifact_id, version, sha256, media_type, size_bytes, scan_status, storage_key, filename, created_at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+                 ON CONFLICT (app, tenant, artifact_id, version) DO UPDATE SET scan_status = EXCLUDED.scan_status",
+            )
+            .bind(&meta.app)
+            .bind(&meta.tenant)
+            .bind(&meta.artifact_id)
+            .bind(meta.version as i64)
+            .bind(&meta.sha256)
+            .bind(&meta.media_type)
+            .bind(meta.size_bytes as i64)
+            .bind(&meta.scan_status)
+            .bind(&meta.storage_key)
+            .bind(&meta.filename)
+            .bind(meta.created_at_ms)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    fn get_artifact<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        artifact_id: &'a str,
+        version: Option<u64>,
+    ) -> StoreFuture<'a, Option<ArtifactMeta>> {
+        Box::pin(async move {
+            let row = match version {
+                Some(v) => {
+                    sqlx::query(
+                        "SELECT artifact_id, app, tenant, version, sha256, media_type, size_bytes, scan_status, storage_key, filename, created_at_ms FROM falak_flow_artifacts WHERE app = $1 AND tenant = $2 AND artifact_id = $3 AND version = $4",
+                    )
+                    .bind(app)
+                    .bind(tenant)
+                    .bind(artifact_id)
+                    .bind(v as i64)
+                    .fetch_optional(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+                None => {
+                    sqlx::query(
+                        "SELECT artifact_id, app, tenant, version, sha256, media_type, size_bytes, scan_status, storage_key, filename, created_at_ms FROM falak_flow_artifacts WHERE app = $1 AND tenant = $2 AND artifact_id = $3 ORDER BY version DESC LIMIT 1",
+                    )
+                    .bind(app)
+                    .bind(tenant)
+                    .bind(artifact_id)
+                    .fetch_optional(self.pool())
+                    .await
+                    .map_err(db_err)?
+                }
+            };
+            Ok(row.map(|r| ArtifactMeta {
+                artifact_id: r.get(0),
+                app: r.get(1),
+                tenant: r.get(2),
+                version: r.get::<i64, _>(3) as u64,
+                sha256: r.get(4),
+                media_type: r.get(5),
+                size_bytes: r.get::<i64, _>(6) as u64,
+                scan_status: r.get(7),
+                storage_key: r.get(8),
+                filename: r.get(9),
+                created_at_ms: r.get(10),
+            }))
+        })
+    }
+
+    fn list_deployments<'a>(&'a self, app: &'a str) -> StoreFuture<'a, Vec<DeploymentSummary>> {
+        Box::pin(async move {
+            let rows = sqlx::query(
+                "SELECT app, flow_name, revision, plan_hash, created_at_ms FROM falak_flow_deployments WHERE app = $1 ORDER BY flow_name ASC, revision DESC",
+            )
+            .bind(app)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+            Ok(rows
+                .into_iter()
+                .map(|r| DeploymentSummary {
+                    app: r.get(0),
+                    flow_name: r.get(1),
+                    revision: r.get::<i32, _>(2) as u32,
+                    plan_hash: r.get(3),
+                    created_at_ms: r.get(4),
+                })
+                .collect())
+        })
+    }
+
+    fn list_audit_events<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        limit: usize,
+    ) -> StoreFuture<'a, Vec<AuditEventView>> {
+        Box::pin(async move {
+            let rows = sqlx::query(
+                "SELECT e.run_id, r.flow_name, r.flow_revision, e.seq, e.at_ms, e.kind, e.step_id, e.detail \
+                 FROM falak_flow_run_events e \
+                 JOIN falak_flow_runs r ON r.run_id = e.run_id AND r.app = e.app \
+                 WHERE e.app = $1 AND r.tenant = $2 \
+                 ORDER BY e.at_ms DESC, e.seq DESC LIMIT $3",
+            )
+            .bind(app)
+            .bind(tenant)
+            .bind(limit.clamp(1, 500) as i64)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+            Ok(rows
+                .into_iter()
+                .map(|r| AuditEventView {
+                    run_id: r.get(0),
+                    flow_name: r.get(1),
+                    flow_revision: r.get::<i32, _>(2) as u32,
+                    seq: r.get::<i64, _>(3) as u64,
+                    at_ms: r.get(4),
+                    kind: r.get(5),
+                    step_id: r.get(6),
+                    detail: r.get(7),
+                })
+                .collect())
+        })
+    }
+
+    fn retry_step<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        actor: &'a str,
+        now_ms: i64,
+    ) -> StoreFuture<'a, RunStatus> {
+        Box::pin(async move {
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            let rr = sqlx::query(
+                "SELECT tenant, flow_name, flow_revision, version, state_json FROM falak_flow_runs WHERE run_id = $1 AND app = $2 FOR UPDATE",
+            )
+            .bind(run_id)
+            .bind(app)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or(StoreError::NotFound)?;
+            let run_tenant: String = rr.get(0);
+            if run_tenant != tenant {
+                return Err(StoreError::NotFound);
+            }
+            let flow_name: String = rr.get(1);
+            let flow_revision: i32 = rr.get(2);
+            let version: i64 = rr.get(3);
+            let state_json: String = rr.get(4);
+            let mut state: RunState = serde_json::from_str(&state_json)
+                .map_err(|e| StoreError::Storage(e.to_string()))?;
+            let plan = load_plan_in_tx(&mut tx, app, &flow_name, flow_revision as u32).await?;
+            let prev_events = state.events.len();
+
+            if state.cancelled {
+                return Err(StoreError::Conflict("cannot retry a cancelled run".into()));
+            }
+            let inst = state.steps.get_mut(step_id).ok_or(StoreError::NotFound)?;
+            if !matches!(inst.status, StepStatus::Failed | StepStatus::Uncertain) {
+                return Err(StoreError::Conflict(format!(
+                    "step `{step_id}` is {:?}, not failed or uncertain",
+                    inst.status
+                )));
+            }
+            inst.status = StepStatus::Ready;
+            inst.available_at_ms = Some(now_ms);
+            inst.lease_expires_at_ms = None;
+            inst.lease_owner = None;
+            inst.last_error = None;
+            state.status = RunStatus::Running;
+            state.outcome = None;
+            let seq = state.next_seq;
+            state.next_seq += 1;
+            state.events.push(RunEvent {
+                seq,
+                at_ms: now_ms,
+                kind: "step_retried".into(),
+                step_id: Some(step_id.to_string()),
+                detail: format!("manual retry by {actor}"),
+            });
+
+            sync_run_state(
+                &mut tx,
+                app,
+                tenant,
+                &plan,
+                &state,
+                prev_events,
+                version,
+                now_ms,
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            Ok(state.status)
+        })
+    }
+
+    fn deliver_signal<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        signal_name: &'a str,
+        payload: JsonValue,
+        actor: &'a str,
+        now_ms: i64,
+    ) -> StoreFuture<'a, RunStatus> {
+        Box::pin(async move {
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            let rr = sqlx::query(
+                "SELECT tenant, flow_name, flow_revision, version, state_json FROM falak_flow_runs WHERE run_id = $1 AND app = $2 FOR UPDATE",
+            )
+            .bind(run_id)
+            .bind(app)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or(StoreError::NotFound)?;
+            let run_tenant: String = rr.get(0);
+            if run_tenant != tenant {
+                return Err(StoreError::NotFound);
+            }
+            let flow_name: String = rr.get(1);
+            let flow_revision: i32 = rr.get(2);
+            let version: i64 = rr.get(3);
+            let state_json: String = rr.get(4);
+            let mut state: RunState = serde_json::from_str(&state_json)
+                .map_err(|e| StoreError::Storage(e.to_string()))?;
+            let plan = load_plan_in_tx(&mut tx, app, &flow_name, flow_revision as u32).await?;
+            let prev_events = state.events.len();
+
+            if matches!(
+                state.status,
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            ) {
+                return Err(StoreError::Conflict(
+                    "cannot deliver signal to a terminal run".into(),
+                ));
+            }
+            let seq = state.next_seq;
+            state.next_seq += 1;
+            state.events.push(RunEvent {
+                seq,
+                at_ms: now_ms,
+                kind: "signal_received".into(),
+                step_id: None,
+                detail: format!("signal `{signal_name}` delivered by {actor}"),
+            });
+            if let Some(obj) = state.input.as_object_mut() {
+                let signals = obj
+                    .entry("_signals")
+                    .or_insert_with(|| JsonValue::Object(Default::default()));
+                if let Some(sm) = signals.as_object_mut() {
+                    sm.insert(signal_name.to_string(), payload);
+                }
+            }
+
+            sync_run_state(
+                &mut tx,
+                app,
+                tenant,
+                &plan,
+                &state,
+                prev_events,
+                version,
+                now_ms,
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            Ok(state.status)
+        })
+    }
+
+    fn prune_expired_runs<'a>(&'a self, app: &'a str, older_than_ms: i64) -> StoreFuture<'a, u64> {
+        Box::pin(async move {
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT run_id FROM falak_flow_runs WHERE app = $1 AND status IN ('succeeded', 'failed', 'cancelled') AND updated_at_ms < $2",
+            )
+            .bind(app)
+            .bind(older_than_ms)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let count = ids.len() as u64;
+            for run_id in ids {
+                sqlx::query("DELETE FROM falak_flow_run_events WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_step_instances WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query(
+                    "DELETE FROM falak_flow_decision_receipts WHERE app = $1 AND wait_id IN (SELECT wait_id FROM falak_flow_waits WHERE app = $2 AND run_id = $3)",
+                )
+                .bind(app)
+                .bind(app)
+                .bind(&run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_waits WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_effects WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_model_calls WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_receipts WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query("DELETE FROM falak_flow_runs WHERE app = $1 AND run_id = $2")
+                    .bind(app)
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            }
+            tx.commit().await.map_err(db_err)?;
+            Ok(count)
         })
     }
 
@@ -1106,7 +1815,7 @@ impl FlowStore for PostgresFlowStore {
             .await
             .map_err(db_err)?;
             let full = sqlx::query(
-                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE effect_id = $1",
+                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE effect_id = $1",
             )
             .bind(effect_id)
             .fetch_one(&mut *tx)
@@ -1236,7 +1945,7 @@ impl FlowStore for PostgresFlowStore {
             let state: RunState = serde_json::from_str(&state_json)
                 .map_err(|e| StoreError::Storage(e.to_string()))?;
             let eff_rows = sqlx::query(
-                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND run_id = $2 ORDER BY created_at_ms",
+                "SELECT effect_id, logical_key, app, tenant, run_id, step_id, target, payload_json, payload_digest, status, remote_receipt, output_json, evidence, resolved_by, created_at_ms, updated_at_ms FROM falak_flow_effects WHERE app = $1 AND run_id = $2 ORDER BY created_at_ms",
             )
             .bind(app)
             .bind(run_id)
@@ -1576,12 +2285,13 @@ fn effect_from_pg_row(r: &sqlx::postgres::PgRow) -> EffectRecord {
         step_id: r.get(5),
         target: r.get(6),
         payload_json: r.get(7),
-        status: EffectStatus::parse(&r.get::<String, _>(8)),
-        remote_receipt: r.get(9),
-        output_json: r.get(10),
-        evidence: r.get(11),
-        resolved_by: r.get(12),
-        created_at_ms: r.get(13),
-        updated_at_ms: r.get(14),
+        payload_digest: r.get(8),
+        status: EffectStatus::parse(&r.get::<String, _>(9)),
+        remote_receipt: r.get(10),
+        output_json: r.get(11),
+        evidence: r.get(12),
+        resolved_by: r.get(13),
+        created_at_ms: r.get(14),
+        updated_at_ms: r.get(15),
     }
 }

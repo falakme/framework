@@ -55,6 +55,8 @@ pub struct EffectRecord {
     pub step_id: String,
     pub target: String,
     pub payload_json: String,
+    #[serde(default)]
+    pub payload_digest: String,
     pub status: EffectStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_receipt: Option<String>,

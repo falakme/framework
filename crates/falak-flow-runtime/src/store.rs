@@ -2,6 +2,7 @@
 
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
+use falak_contracts::{driver::Statement, identity::RequestContext};
 use falak_flow::{
     FlowPlan, StepError,
     transition::{RunEvent, RunState, RunStatus, WaitDecision},
@@ -129,6 +130,75 @@ pub struct RunDetail {
     pub effects: Vec<EffectRecord>,
 }
 
+/// Result of executing a local Core command atomically with its durable effect receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicCommandOutcome {
+    pub effect: EffectRecord,
+    pub output: JsonValue,
+    pub rows_affected: u64,
+    pub replayed: bool,
+}
+
+/// Durable record of a model gateway invocation for usage accounting, audit and replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCallRecord {
+    pub call_id: String,
+    pub app: String,
+    pub tenant: String,
+    pub run_id: String,
+    pub step_id: String,
+    pub binding: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt_revision: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_microcents: u64,
+    pub status: String,
+    pub request_digest: String,
+    pub response_json: String,
+    pub created_at_ms: i64,
+}
+
+/// Durable metadata record for an uploaded/extracted document artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactMeta {
+    pub artifact_id: String,
+    pub app: String,
+    pub tenant: String,
+    pub version: u64,
+    pub sha256: String,
+    pub media_type: String,
+    pub size_bytes: u64,
+    pub scan_status: String,
+    pub storage_key: String,
+    pub filename: String,
+    pub created_at_ms: i64,
+}
+
+/// Cross-run audit event view returned by `GET /flow/v1/audit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEventView {
+    pub run_id: String,
+    pub flow_name: String,
+    pub flow_revision: u32,
+    pub seq: u64,
+    pub at_ms: i64,
+    pub kind: String,
+    pub step_id: Option<String>,
+    pub detail: String,
+}
+
+/// Compact deployment revision summary returned by `GET /flow/v1/plans`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentSummary {
+    pub app: String,
+    pub flow_name: String,
+    pub revision: u32,
+    pub plan_hash: String,
+    pub created_at_ms: i64,
+}
+
 /// Operational metrics snapshot returned by `GET /flow/v1/metrics`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricsSnapshot {
@@ -251,8 +321,93 @@ pub trait FlowStore: Send + Sync + 'static {
         logical_key: &'a str,
         target: &'a str,
         payload_json: &'a str,
+        payload_digest: &'a str,
         now_ms: i64,
     ) -> StoreFuture<'a, (EffectRecord, bool)>;
+
+    /// Execute local Core SQL mutations and record a `succeeded` effect receipt in
+    /// a single database transaction so a crash can never duplicate a business write.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_atomic_core_command<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        logical_key: &'a str,
+        target: &'a str,
+        payload_json: &'a str,
+        payload_digest: &'a str,
+        req_ctx: &'a RequestContext,
+        statements: Vec<Statement>,
+        now_ms: i64,
+    ) -> StoreFuture<'a, AtomicCommandOutcome>;
+
+    /// Extend the lease on a currently leased step matching `fencing_token`.
+    #[allow(clippy::too_many_arguments)]
+    fn renew_lease<'a>(
+        &'a self,
+        app: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        fencing_token: u64,
+        lease_ms: i64,
+        now_ms: i64,
+    ) -> StoreFuture<'a, bool>;
+
+    fn record_model_call<'a>(&'a self, record: &'a ModelCallRecord) -> StoreFuture<'a, ()>;
+
+    fn list_model_calls<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: Option<&'a str>,
+        run_id: Option<&'a str>,
+        limit: usize,
+    ) -> StoreFuture<'a, Vec<ModelCallRecord>>;
+
+    fn record_artifact<'a>(&'a self, meta: &'a ArtifactMeta) -> StoreFuture<'a, ()>;
+
+    fn get_artifact<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        artifact_id: &'a str,
+        version: Option<u64>,
+    ) -> StoreFuture<'a, Option<ArtifactMeta>>;
+
+    fn list_deployments<'a>(&'a self, app: &'a str) -> StoreFuture<'a, Vec<DeploymentSummary>>;
+
+    fn list_audit_events<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        limit: usize,
+    ) -> StoreFuture<'a, Vec<AuditEventView>>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn retry_step<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        step_id: &'a str,
+        actor: &'a str,
+        now_ms: i64,
+    ) -> StoreFuture<'a, RunStatus>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_signal<'a>(
+        &'a self,
+        app: &'a str,
+        tenant: &'a str,
+        run_id: &'a str,
+        signal_name: &'a str,
+        payload: JsonValue,
+        actor: &'a str,
+        now_ms: i64,
+    ) -> StoreFuture<'a, RunStatus>;
+
+    fn prune_expired_runs<'a>(&'a self, app: &'a str, older_than_ms: i64) -> StoreFuture<'a, u64>;
 
     fn settle_effect<'a>(
         &'a self,
@@ -412,7 +567,11 @@ impl BudgetLedger for StoreBudgetLedger {
             uncertain,
             now_ms,
         );
-        let _ = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut));
-        Ok(())
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut)).map_err(
+            |e| {
+                eprintln!("falak-flow-runtime: budget settlement failed for scope `{scope}` reservation `{reservation_id}`: {e}");
+                ModelError::Temporary(format!("budget settlement failed: {e}"))
+            },
+        )
     }
 }

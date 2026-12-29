@@ -27,7 +27,8 @@ pub use registry::{
 };
 pub use scheduler::FlowCoordinator;
 pub use store::{
-    AcceptTriggerRequest, AcceptTriggerResult, ClaimedStep, FlowStore, MetricsSnapshot, RunDetail,
+    AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome, AuditEventView,
+    ClaimedStep, DeploymentSummary, FlowStore, MetricsSnapshot, ModelCallRecord, RunDetail,
     RunSummary, StoreBudgetLedger, StoreError,
 };
 pub use triggers::{CronExpr, poll_outbox_events};

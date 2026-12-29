@@ -72,11 +72,15 @@ impl OfficeComputeBridge {
         let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
         // Generate a stable UUID on first intent; reuse persisted UUID on retries.
         let initial_uuid = uuid::Uuid::new_v4().to_string();
+        let payload_digest = sha256_hex(payload.to_string().as_bytes());
+        let spec_digest = sha256_hex(serde_json::to_string(job).unwrap_or_default().as_bytes());
+        let logical_digest =
+            sha256_hex(format!("{}:{payload_digest}:{spec_digest}", job.name).as_bytes());
         let intent_payload = json!({
             "job_uuid": initial_uuid,
             "job_name": job.name,
-            "payload_digest": sha256_hex(payload.to_string().as_bytes()),
-            "spec_digest": sha256_hex(serde_json::to_string(job).unwrap_or_default().as_bytes()),
+            "payload_digest": payload_digest,
+            "spec_digest": spec_digest,
         });
         let (record, _inserted) = self
             .store
@@ -88,10 +92,16 @@ impl OfficeComputeBridge {
                 effect_key,
                 &format!("office:{}", job.name),
                 &intent_payload.to_string(),
+                &logical_digest,
                 now_ms,
             )
             .await
-            .map_err(|e| StepError::new(ErrorClass::Temporary, "effect_store", e.to_string()))?;
+            .map_err(|e| match e {
+                crate::store::StoreError::Conflict(m) => {
+                    StepError::new(ErrorClass::InvalidInput, "office_effect_conflict", m)
+                }
+                other => StepError::new(ErrorClass::Temporary, "effect_store", other.to_string()),
+            })?;
 
         let job_uuid = serde_json::from_str::<JsonValue>(&record.payload_json)
             .ok()
@@ -172,8 +182,7 @@ impl OfficeComputeBridge {
             })?
             .to_string();
 
-        let _ = self
-            .store
+        self.store
             .settle_effect(
                 &self.app_name,
                 effect_key,
@@ -182,7 +191,16 @@ impl OfficeComputeBridge {
                 None,
                 falak_contracts::support::wall_clock_micros() / 1_000,
             )
-            .await;
+            .await
+            .map_err(|e| {
+                StepError::new(
+                    ErrorClass::UncertainOutcome,
+                    "office_receipt_persist_failed",
+                    format!(
+                        "Office accepted job {hex_id} but persisting dispatch receipt failed: {e}"
+                    ),
+                )
+            })?;
         Ok(hex_id)
     }
 
