@@ -137,6 +137,12 @@ fn yaml_and_rust_builder_emit_identical_plans_and_hashes() {
         "\"triage\" = \"rev=1;sha256:{}\"",
         yaml_plan.content_hash
     )));
+
+    let oapi = falak_flow::generate_openapi("support-triage", std::slice::from_ref(&yaml_plan));
+    assert!(oapi["paths"].get("/flow/v1/plans/{name}/runs").is_some());
+    let ts = falak_flow::generate_typescript("support-triage", std::slice::from_ref(&yaml_plan));
+    assert!(ts.contains("export class FlowClient"));
+    assert!(ts.contains("export type FlowName = \"triage\";"));
 }
 
 #[test]

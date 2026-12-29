@@ -1,0 +1,7 @@
+schema_version: 1
+name: evidence-review
+version: "0.1.0"
+description: Synthetic procurement evidence evaluation fixture proving Falak Flow portability.
+tenancy: row
+trust_tier: standard
+drivers: [sqlite, postgres]

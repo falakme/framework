@@ -73,6 +73,13 @@ enum DriverStack {
     },
 }
 
+#[cfg(feature = "flow")]
+#[derive(Clone)]
+struct FlowHandle {
+    store: Arc<dyn falak_flow_runtime::FlowStore>,
+    coordinator: falak_flow_runtime::FlowCoordinator,
+}
+
 #[derive(Clone)]
 struct Stack {
     driver_stack: DriverStack,
@@ -82,6 +89,9 @@ struct Stack {
     reset_sink: ResetSink,
     /// Set when the app is enrolled with Falak Office: sign-in is Office's.
     office: Option<Office>,
+    /// Set when the app defines `flows/*.yaml` and `--features flow` is enabled.
+    #[cfg(feature = "flow")]
+    flow: Option<FlowHandle>,
 }
 
 #[derive(Clone)]
@@ -239,6 +249,8 @@ async fn open_stack(dir: &Path, ir: &Ir, dev: bool) -> Result<Stack, String> {
         authenticator,
         reset_sink,
         office,
+        #[cfg(feature = "flow")]
+        flow: None,
     })
 }
 
@@ -581,6 +593,19 @@ fn build_router(stack: &Stack, ir: &Ir) -> Router {
         None => router,
     };
 
+    #[cfg(feature = "flow")]
+    let router = match &stack.flow {
+        Some(fs) => {
+            let api_state = falak_flow_runtime::FlowApiState::new(
+                ir.app.name.clone(),
+                fs.store.clone(),
+                stack.authenticator.clone(),
+            );
+            router.merge(falak_flow_runtime::flow_router(api_state))
+        }
+        None => router,
+    };
+
     router.route(
         "/openapi.json",
         get(move || {
@@ -644,8 +669,116 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
     }
     let first = compiled.ok_or("internal: no compiled app")?;
 
-    let stack = open_stack(&dir, &first.ir, dev).await?;
+    let has_flows = crate::flow::has_flow_sources(&dir)?;
+    #[cfg(not(feature = "flow"))]
+    if has_flows {
+        return Err(
+            "this app defines workflows in `flows/`; rebuild with `cargo build -p falak-cli --features flow`"
+                .into(),
+        );
+    }
+
+    #[cfg_attr(not(feature = "flow"), allow(unused_mut))]
+    let mut stack = open_stack(&dir, &first.ir, dev).await?;
     prepare_tables(&stack, &first.ir, dev).await?;
+
+    #[cfg(feature = "flow")]
+    let (_flow_shutdown_tx, flow_shutdown_rx) = tokio::sync::watch::channel(false);
+    #[cfg(feature = "flow")]
+    if has_flows {
+        let (plans, _, flow_diags) = crate::flow::compile_dir(&dir, &first.ir)?;
+        let (fe, _) = project::print_diagnostics(&flow_diags);
+        if fe > 0 {
+            return Err(format!("cannot serve: {fe} flow validation error(s)"));
+        }
+        let store: Arc<dyn falak_flow_runtime::FlowStore> = match &stack.driver_stack {
+            DriverStack::Sqlite { driver, .. } => {
+                Arc::new(falak_flow_runtime::SqliteFlowStore::new((**driver).clone()))
+            }
+            #[cfg(feature = "flow-postgres")]
+            DriverStack::Postgres { driver, .. } => Arc::new(
+                falak_flow_runtime::PostgresFlowStore::new((**driver).clone()),
+            ),
+            #[cfg(not(feature = "flow-postgres"))]
+            DriverStack::Postgres { .. } => {
+                return Err("PostgreSQL Flow store requires `--features flow-postgres`".into());
+            }
+        };
+        store
+            .migrate()
+            .await
+            .map_err(|e| format!("cannot migrate Flow tables: {e}"))?;
+
+        let core_driver: Arc<dyn NativeDriver> = match &stack.driver_stack {
+            DriverStack::Sqlite { driver, .. } => driver.clone(),
+            DriverStack::Postgres { driver, .. } => driver.clone(),
+        };
+        let mut reg = falak_flow_runtime::OperationRegistry::new();
+        reg.register(Arc::new(falak_flow_runtime::CoreCommandOperation::new(
+            Arc::new(first.ir.clone()),
+            core_driver,
+            store.clone(),
+        )))
+        .map_err(|e| format!("cannot register core.command: {e}"))?;
+
+        let provider: Arc<dyn falak_models::ModelProvider> =
+            if let Ok(endpoint) = std::env::var("FALAK_MODEL_ENDPOINT") {
+                let allow: Vec<String> = std::env::var("FALAK_MODEL_ALLOW_HOSTS")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let key = std::env::var("FALAK_MODEL_API_KEY").ok();
+                let _ = endpoint;
+                Arc::new(falak_models::HttpModelProvider::new(&allow, key)?)
+            } else {
+                Arc::new(falak_models::FixtureProvider::new())
+            };
+        let binding = falak_models::ModelBinding {
+            name: "ticket_labels".into(),
+            capability: "classify".into(),
+            provider: if std::env::var("FALAK_MODEL_ENDPOINT").is_ok() {
+                "http".into()
+            } else {
+                "fixture".into()
+            },
+            model: std::env::var("FALAK_MODEL_NAME").unwrap_or_else(|_| "fixture-cls-1".into()),
+            endpoint: std::env::var("FALAK_MODEL_ENDPOINT").ok(),
+            region: "local".into(),
+            max_output_tokens: 256,
+            input_price_microcents_per_1k: 1_000,
+            output_price_microcents_per_1k: 2_000,
+            allowed_classifications: vec![
+                falak_flow::DataClassification::Public,
+                falak_flow::DataClassification::Internal,
+                falak_flow::DataClassification::Confidential,
+            ],
+            allow_private_endpoint: false,
+            prompt_revision: "v1".into(),
+        };
+        let gateway = Arc::new(falak_models::ModelGateway::new(provider).with_binding(binding));
+        reg.register(Arc::new(falak_flow_runtime::ClassifyOperation::new(
+            gateway,
+        )))
+        .map_err(|e| format!("cannot register ai.classify: {e}"))?;
+        reg.register(Arc::new(falak_flow_runtime::FixtureExtractOperation::new()))
+            .map_err(|e| format!("cannot register documents.extract: {e}"))?;
+
+        let coordinator = falak_flow_runtime::FlowCoordinator::new(
+            first.ir.app.name.clone(),
+            store.clone(),
+            Arc::new(RwLock::new(reg)),
+        );
+        let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
+        coordinator
+            .reload_plans(&plans, now_ms)
+            .await
+            .map_err(|e| format!("cannot publish Flow plans: {e}"))?;
+        tokio::spawn(coordinator.clone().run_loop(flow_shutdown_rx));
+        stack.flow = Some(FlowHandle { store, coordinator });
+        println!("  Flow:    /flow/v1/ ({} flow(s))", plans.len());
+    }
 
     if let Some(o) = &stack.office {
         // Learn the key set before the first request, then keep following.
@@ -744,6 +877,27 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
                 if let Err(e) = prepare_tables(&stack, &built.ir, dev).await {
                     eprintln!("error: {e}");
                     continue;
+                }
+                #[cfg(feature = "flow")]
+                if let Some(fh) = &stack.flow {
+                    match crate::flow::compile_dir(&dir, &built.ir) {
+                        Ok((plans, _, diags)) => {
+                            let (fe, _) = project::print_diagnostics(&diags);
+                            if fe > 0 {
+                                eprintln!("flow reload failed; keeping last good version");
+                                continue;
+                            }
+                            let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
+                            if let Err(e) = fh.coordinator.reload_plans(&plans, now_ms).await {
+                                eprintln!("flow reload error: {e}");
+                                continue;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("flow reload error: {e}");
+                            continue;
+                        }
+                    }
                 }
                 *current
                     .write()

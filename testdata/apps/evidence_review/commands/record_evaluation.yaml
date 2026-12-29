@@ -1,0 +1,13 @@
+schema_version: 1
+command: record_evaluation
+entity: evaluation_score
+kind: update
+input:
+  id: { type: uuid, required: true }
+  weighted_total_bps: { type: int64, required: true }
+  status: { type: text, required: true, max_length: 50 }
+target: id
+set:
+  weighted_total_bps: "$input.weighted_total_bps"
+  status: "$input.status"
+idempotent: true

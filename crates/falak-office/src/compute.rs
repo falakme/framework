@@ -28,6 +28,7 @@ pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS compute_jobs (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, spec TEXT NOT NULL, status TEXT NOT NULL, attempts BIGINT NOT NULL, max_attempts BIGINT NOT NULL, run_at BIGINT NOT NULL, lease_id TEXT, lease_worker TEXT, lease_expires BIGINT, result TEXT, last_error TEXT, created_at BIGINT NOT NULL, done_at BIGINT)",
     "CREATE TABLE IF NOT EXISTS compute_workers (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT)",
     "CREATE TABLE IF NOT EXISTS compute_tokens (token_hash TEXT NOT NULL PRIMARY KEY, job_id TEXT NOT NULL, lease_id TEXT NOT NULL, egress TEXT NOT NULL, expires_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS compute_job_bindings (job_id TEXT NOT NULL PRIMARY KEY, app_name TEXT NOT NULL, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, payload_digest TEXT NOT NULL, spec_digest TEXT NOT NULL, created_at BIGINT NOT NULL)",
 ];
 
 /// A job a worker holds: the lease, the contract the app declared for it, and the
@@ -249,6 +250,77 @@ impl<'a> Queue<'a> {
         } else {
             Err(conflict("lease_lost", "The lease is no longer held."))
         }
+    }
+
+    /// Add a job scoped to an enrolled app and tenant. Returns `Ok(true)` if inserted,
+    /// `Ok(false)` on an identical duplicate, or a conflict error if the same ID is reused
+    /// with a different app, kind, payload digest or spec digest.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_scoped(
+        &self,
+        job: &Job,
+        spec: &str,
+        max_attempts: u32,
+        app_name: &str,
+        tenant_id: &str,
+        payload_digest: &str,
+        spec_digest: &str,
+    ) -> Result<bool> {
+        let id = job_id_hex(&job.id);
+        let existing = self
+            .db
+            .rows(
+                "SELECT app_name, kind, payload_digest, spec_digest FROM compute_job_bindings WHERE job_id = ?",
+                vec![t(&id)],
+            )
+            .await?;
+        if let Some(row) = existing.first() {
+            if text(row.first()) == app_name
+                && text(row.get(1)) == job.kind
+                && text(row.get(2)) == payload_digest
+                && text(row.get(3)) == spec_digest
+            {
+                return Ok(false);
+            }
+            return Err(conflict(
+                "job_id_conflict",
+                "That job id is already bound to a different app, kind or payload.",
+            ));
+        }
+        self.db
+            .run(
+                "INSERT INTO compute_job_bindings (job_id, app_name, tenant_id, kind, payload_digest, spec_digest, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    t(&id),
+                    t(app_name),
+                    t(tenant_id),
+                    t(&job.kind),
+                    t(payload_digest),
+                    t(spec_digest),
+                    Value::Int64(self.now()),
+                ],
+            )
+            .await?;
+        self.enqueue_with(job, spec, max_attempts).await?;
+        Ok(true)
+    }
+
+    /// Look up a job's status only if it belongs to `app_name`.
+    pub async fn status_scoped(&self, id_hex: &str, app_name: &str) -> Result<Option<JobStatus>> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT app_name FROM compute_job_bindings WHERE job_id = ?",
+                vec![t(id_hex)],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        if text(row.first()) != app_name {
+            return Ok(None);
+        }
+        self.status(id_hex).await
     }
 
     pub async fn status(&self, id_hex: &str) -> Result<Option<JobStatus>> {

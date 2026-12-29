@@ -1,0 +1,25 @@
+[package]
+name = "falak-models"
+description = "Outbound model gateway, offline fixtures, egress-checked HTTP provider, budgets and document evidence verification."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+falak-contracts.workspace = true
+falak-egress = { path = "../falak-egress", version = "1.1.1" }
+falak-flow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq = { version = "3", features = ["json"] }
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

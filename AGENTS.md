@@ -244,3 +244,20 @@ each write automatically; pass `ifMatch` on updates to get optimistic locking.
 [`examples/notebook`](examples/notebook) is the reference: two entities, a relation, roles,
 two commands and a generated client. Read it before a larger app, and use the same
 layout.
+
+## 14. Optional Falak Flow automation (`flows/*.yaml`)
+
+Apps that need durable multi-step automation, model calls, timers or human approval gates
+can add `flows/<name>.yaml` (`flow_version: 1`). Keep `workflows/` for frozen v1 sagas.
+See [`specifications/FLOW_SPECIFICATION.md`](specifications/FLOW_SPECIFICATION.md) and
+[`testdata/apps/support_triage`](testdata/apps/support_triage) for a complete example.
+
+```sh
+cargo run -p falak-cli --features flow -- check testdata/apps/support_triage
+cargo run -p falak-cli --features flow -- flow catalog --json
+cargo run -p falak-cli --features flow -- flow graph triage testdata/apps/support_triage --format mermaid
+cargo run -p falak-cli --features flow -- flow simulate triage testdata/apps/support_triage \
+  --input testdata/apps/support_triage/fixtures/ticket.json --decision approved
+```
+
+Flow runs on native hosts (SQLite or PostgreSQL); `falak deploy` rejects apps containing `flows/`.

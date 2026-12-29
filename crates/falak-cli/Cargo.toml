@@ -13,7 +13,10 @@ workspace = true
 
 [features]
 default = []
-flow = ["dep:falak-flow"]
+flow = ["dep:falak-flow", "dep:falak-flow-runtime", "dep:falak-models"]
+flow-postgres = ["flow", "falak-flow-runtime/postgres"]
+flow-models = ["flow"]
+flow-office = ["flow"]
 
 [[bin]]
 name = "falak"
@@ -26,6 +29,8 @@ falak-contracts.workspace = true
 serde.workspace = true
 falak-core.workspace = true
 falak-flow = { workspace = true, optional = true }
+falak-flow-runtime = { workspace = true, optional = true }
+falak-models = { workspace = true, optional = true }
 falak-driver-sqlite = { path = "../falak-driver-sqlite", version = "1.1.1" }
 falak-driver-postgres = { path = "../falak-driver-postgres", version = "1.1.1" }
 falak-federation = { path = "../falak-federation", version = "1.1.1" }

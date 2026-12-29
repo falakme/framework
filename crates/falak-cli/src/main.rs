@@ -63,6 +63,12 @@ COMMANDS:
                                  Render a Flow plan as a Mermaid diagram
     flow simulate <name> [dir] [--input <file>] [--decision approved|rejected|expired] [--json]
                                  Simulate a Flow offline with fixture handlers and a fake clock
+    flow run <name> [--input <file>] [--key <id>] [--url <url>] [--token <tok>]
+                                 Trigger a flow run on a running Flow server
+    flow inspect <run_id> [--url <url>] [--token <tok>] [--json]
+                                 Inspect a run on a running Flow server
+    flow replay <run_id> [dir] --offline [--input <file>] [--json]
+                                 Replay a flow offline using fixture outputs
     doctor [dir] [--port <n>]    Check this machine and the app
 
 OPTIONS:
@@ -207,6 +213,7 @@ fn run(
                 std::fs::write(&path, text)
                     .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
                 println!("wrote {}", path.display());
+                flow::write_flow_artifacts(dir, &c.ir, false, true)?;
                 Ok(0)
             }
             None => Ok(1),
@@ -221,6 +228,7 @@ fn run(
                 std::fs::write(&path, falak_core::typescript::generate(&c.ir))
                     .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
                 println!("wrote {}", path.display());
+                flow::write_flow_artifacts(dir, &c.ir, true, false)?;
                 Ok(0)
             }
             None => Ok(1),
@@ -319,6 +327,41 @@ fn run(
                 .ok_or("`flow simulate` needs a flow name")?;
             let decision = extra.decision.as_deref().unwrap_or("approved");
             flow::cmd_simulate(dir, flow_name, extra.input.as_deref(), decision, extra.json)
+        }
+        Command::FlowRun => {
+            let flow_name = extra
+                .flow_name
+                .as_deref()
+                .ok_or("`flow run` needs a flow name")?;
+            let url = extra.url.as_deref().unwrap_or("http://127.0.0.1:8787");
+            flow::cmd_run(
+                flow_name,
+                extra.input.as_deref(),
+                extra.key.as_deref(),
+                url,
+                extra.token.as_deref(),
+            )
+        }
+        Command::FlowInspect => {
+            let run_id = extra
+                .run_id
+                .as_deref()
+                .ok_or("`flow inspect` needs a run id")?;
+            let url = extra.url.as_deref().unwrap_or("http://127.0.0.1:8787");
+            flow::cmd_inspect(run_id, url, extra.token.as_deref(), extra.json)
+        }
+        Command::FlowReplay => {
+            let run_id = extra
+                .run_id
+                .as_deref()
+                .ok_or("`flow replay` needs a run id")?;
+            flow::cmd_replay(
+                dir,
+                run_id,
+                extra.offline,
+                extra.input.as_deref(),
+                extra.json,
+            )
         }
         Command::Deploy => {
             deploy_options.name = name;

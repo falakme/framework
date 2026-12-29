@@ -747,7 +747,9 @@ dependencies = [
  "falak-driver-sqlite",
  "falak-federation",
  "falak-flow",
+ "falak-flow-runtime",
  "falak-migrate",
+ "falak-models",
  "falak-runtime-native",
  "serde",
  "serde_json",
@@ -845,6 +847,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "falak-flow-runtime"
+version = "1.1.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "falak-auth",
+ "falak-contracts",
+ "falak-core",
+ "falak-driver-postgres",
+ "falak-driver-sqlite",
+ "falak-flow",
+ "falak-migrate",
+ "falak-models",
+ "falak-office",
+ "falak-runtime-native",
+ "hex",
+ "hmac 0.13.0",
+ "http-body-util",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "sqlx",
+ "tokio",
+ "tower",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "falak-migrate"
 version = "1.1.1"
 dependencies = [
@@ -857,6 +890,20 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tokio",
+]
+
+[[package]]
+name = "falak-models"
+version = "1.1.1"
+dependencies = [
+ "falak-contracts",
+ "falak-egress",
+ "falak-flow",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "ureq",
 ]
 
 [[package]]
@@ -3063,6 +3110,7 @@ version = "1.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "wasm-bindgen",
 ]

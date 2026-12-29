@@ -304,7 +304,7 @@ impl Office {
     }
 }
 
-struct AppRow {
+pub(crate) struct AppRow {
     name: String,
     tier: i64,
     public_key: [u8; 32],
@@ -338,7 +338,7 @@ impl Office {
     }
 
     /// Check a signed request from an enrolled app (FEDERATION §4).
-    async fn app_request(
+    pub(crate) async fn app_request(
         &self,
         method: &Method,
         uri: &axum::http::Uri,

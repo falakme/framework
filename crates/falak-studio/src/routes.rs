@@ -90,6 +90,25 @@ pub fn router(studio: Shared) -> Router {
             axum::routing::patch(update).delete(remove),
         )
         .route("/api/apps/{app}/{entity}/{id}/reveal", post(reveal))
+        .route("/api/apps/{app}/flow/runs", get(flow_runs))
+        .route("/api/apps/{app}/flow/runs/{id}", get(flow_run_detail))
+        .route(
+            "/api/apps/{app}/flow/runs/{id}/events",
+            get(flow_run_events),
+        )
+        .route(
+            "/api/apps/{app}/flow/runs/{id}/cancel",
+            post(flow_run_cancel),
+        )
+        .route("/api/apps/{app}/flow/tasks", get(flow_tasks))
+        .route(
+            "/api/apps/{app}/flow/tasks/{id}/decisions",
+            post(flow_task_decision),
+        )
+        .route(
+            "/api/apps/{app}/flow/effects/{id}/resolve",
+            post(flow_effect_resolve),
+        )
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn(secure_headers))
         .with_state(studio)
@@ -899,6 +918,213 @@ async fn reveal(
             .filter_map(|f| rec.get(f).map(|v| (f.clone(), v.clone())))
             .collect();
         Ok::<_, Response>(reply(200, &json!({"data": data})))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+// ---------------------------------------------------------------- Falak Flow views
+
+fn flow_id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+}
+
+async fn flow_runs(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, false)?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "GET",
+            "/flow/v1/runs",
+            vec![],
+            None,
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_run_detail(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, false)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a run id."));
+        }
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "GET",
+            &format!("/flow/v1/runs/{id}"),
+            vec![],
+            None,
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_run_events(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, false)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a run id."));
+        }
+        let after = q
+            .get("after")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "GET",
+            &format!("/flow/v1/runs/{id}/events?after={after}"),
+            vec![],
+            None,
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_run_cancel(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a run id."));
+        }
+        audit(&studio, &who.label, "flow_cancel", &format!("{app}/{id}"))?;
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/runs/{id}/cancel"),
+            vec![],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_tasks(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, false)?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "GET",
+            "/flow/v1/tasks",
+            vec![],
+            None,
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_task_decision(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not a task id."));
+        }
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        let decision = payload
+            .get("decision")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        // Audit decision metadata only, never subject contents.
+        audit(
+            &studio,
+            &who.label,
+            "flow_decision",
+            &format!("{app}/{id}:{decision}"),
+        )?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/tasks/{id}/decisions"),
+            vec![],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
+    };
+    run.await.unwrap_or_else(|r| r)
+}
+
+async fn flow_effect_resolve(
+    State(studio): State<Shared>,
+    headers: HeaderMap,
+    Path((app, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let run = async {
+        let who = guard(&studio, &headers, true)?;
+        if !flow_id_ok(&id) {
+            return Err(problem(400, "Not an effect id."));
+        }
+        let payload = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        audit(
+            &studio,
+            &who.label,
+            "flow_effect_resolve",
+            &format!("{app}/{id}"),
+        )?;
+        let (code, out) = app_call(
+            &studio,
+            &who.sid,
+            &app,
+            "POST",
+            &format!("/flow/v1/effects/{id}/resolve"),
+            vec![],
+            Some(payload),
+        )
+        .await?;
+        Ok::<_, Response>(reply(code, &out))
     };
     run.await.unwrap_or_else(|r| r)
 }

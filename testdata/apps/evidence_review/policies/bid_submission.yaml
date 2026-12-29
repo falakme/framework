@@ -1,0 +1,15 @@
+schema_version: 1
+entity: bid_submission
+rules:
+  - id: owner_access
+    actions: [read, create, update]
+    allow: { owner: true }
+  - id: tech_reviewer_read
+    actions: [read]
+    allow: { role: technical_reviewer }
+  - id: comm_reviewer_read
+    actions: [read]
+    allow: { role: commercial_reviewer }
+  - id: award_officer_access
+    actions: [read, update]
+    allow: { role: award_officer }

@@ -415,3 +415,204 @@ fn fixture_output(uses: &str, input: &serde_json::Value, revision: u64) -> serde
         _ => serde_json::json!({ "ok": true }),
     }
 }
+
+#[cfg(feature = "flow")]
+pub fn write_flow_artifacts(
+    dir: &Path,
+    ir: &Ir,
+    write_ts: bool,
+    write_openapi: bool,
+) -> Result<(), String> {
+    if !has_flow_sources(dir)? {
+        return Ok(());
+    }
+    let (plans, _, diags) = compile_dir(dir, ir)?;
+    let (errors, _) = crate::project::print_diagnostics(&diags);
+    if errors > 0 {
+        return Err("cannot generate Flow artifacts due to validation errors".into());
+    }
+    let out = crate::project::ensure_private_out_dir(dir)?;
+    if write_openapi {
+        let doc = falak_flow::generate_openapi(&ir.app.name, &plans);
+        let text = serde_json::to_string_pretty(&doc)
+            .map_err(|e| format!("cannot serialize Flow OpenAPI: {e}"))?;
+        let p = out.join("flow-openapi.json");
+        fs::write(&p, text).map_err(|e| format!("cannot write `{}`: {e}", p.display()))?;
+        println!("wrote {}", p.display());
+    }
+    if write_ts {
+        let ts = falak_flow::generate_typescript(&ir.app.name, &plans);
+        let p = out.join("flow-client.ts");
+        fs::write(&p, ts).map_err(|e| format!("cannot write `{}`: {e}", p.display()))?;
+        println!("wrote {}", p.display());
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn write_flow_artifacts(
+    _dir: &Path,
+    _ir: &Ir,
+    _write_ts: bool,
+    _write_openapi: bool,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_run(
+    name: &str,
+    input_path: Option<&Path>,
+    key: Option<&str>,
+    url: &str,
+    token: Option<&str>,
+) -> Result<u8, String> {
+    let input: serde_json::Value = match input_path {
+        Some(p) => {
+            let text = fs::read_to_string(p)
+                .map_err(|e| format!("cannot read input `{}`: {e}", p.display()))?;
+            serde_json::from_str(&text)
+                .map_err(|e| format!("invalid JSON in `{}`: {e}", p.display()))?
+        }
+        None => serde_json::json!({ "revision": 1 }),
+    };
+    let rev = input
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    let endpoint = format!("{}/flow/v1/plans/{name}/runs", url.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "input": input,
+        "revision": rev,
+        "key": key,
+    });
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut req = agent
+        .post(&endpoint)
+        .header("content-type", "application/json");
+    if let Some(k) = key {
+        req = req.header("idempotency-key", k);
+    }
+    if let Some(tok) = token {
+        req = req.header("authorization", format!("Bearer {tok}"));
+    }
+    let mut resp = req
+        .send_json(body)
+        .map_err(|e| format!("request to `{endpoint}` failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    println!("{text}");
+    Ok(if (200..300).contains(&status) { 0 } else { 1 })
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_run(
+    _name: &str,
+    _input_path: Option<&Path>,
+    _key: Option<&str>,
+    _url: &str,
+    _token: Option<&str>,
+) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_inspect(
+    run_id: &str,
+    url: &str,
+    token: Option<&str>,
+    as_json: bool,
+) -> Result<u8, String> {
+    let endpoint = format!("{}/flow/v1/runs/{run_id}", url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut req = agent.get(&endpoint);
+    if let Some(tok) = token {
+        req = req.header("authorization", format!("Bearer {tok}"));
+    }
+    let mut resp = req
+        .call()
+        .map_err(|e| format!("request to `{endpoint}` failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let val: serde_json::Value = resp
+        .body_mut()
+        .read_json()
+        .unwrap_or_else(|_| serde_json::json!({}));
+    if as_json || !(200..300).contains(&status) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+        );
+    } else {
+        println!(
+            "run: {}  flow: {} rev {}  status: {}",
+            val.pointer("/summary/run_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(run_id),
+            val.pointer("/summary/flow_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?"),
+            val.pointer("/summary/flow_revision")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            val.pointer("/summary/status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?"),
+        );
+    }
+    Ok(if (200..300).contains(&status) { 0 } else { 1 })
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_inspect(
+    _run_id: &str,
+    _url: &str,
+    _token: Option<&str>,
+    _as_json: bool,
+) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_replay(
+    dir: &Path,
+    run_id: &str,
+    offline: bool,
+    input_path: Option<&Path>,
+    as_json: bool,
+) -> Result<u8, String> {
+    if !offline {
+        return Err("`falak flow replay` currently supports `--offline` mode only".into());
+    }
+    let outcome = crate::project::compile_dir(dir)?;
+    let _ = crate::project::print_diagnostics(&outcome.diagnostics);
+    let Some(compiled) = outcome.compiled else {
+        return Ok(1);
+    };
+    let (plans, _, diags) = compile_dir(dir, &compiled.ir)?;
+    let (errors, _) = crate::project::print_diagnostics(&diags);
+    if errors > 0 {
+        return Ok(1);
+    }
+    let plan = plans
+        .first()
+        .ok_or_else(|| format!("no flows found in `{}`", dir.display()))?;
+    let _ = run_id;
+    cmd_simulate(dir, &plan.name, input_path, "approved", as_json)
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_replay(
+    _dir: &Path,
+    _run_id: &str,
+    _offline: bool,
+    _input_path: Option<&Path>,
+    _as_json: bool,
+) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}

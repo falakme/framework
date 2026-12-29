@@ -1,0 +1,50 @@
+[package]
+name = "falak-flow-runtime"
+description = "Native durable execution runtime for Falak Flow (SQLite/PostgreSQL stores, scheduler, approvals, effects, Office bridge and /flow/v1 API)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["dep:falak-driver-sqlite", "sqlx/sqlite"]
+postgres = ["dep:falak-driver-postgres", "sqlx/postgres"]
+
+[dependencies]
+falak-contracts.workspace = true
+falak-core.workspace = true
+falak-flow.workspace = true
+falak-models.workspace = true
+falak-runtime-native = { path = "../falak-runtime-native", version = "1.1.1" }
+falak-driver-sqlite = { path = "../falak-driver-sqlite", version = "1.1.1", optional = true }
+falak-driver-postgres = { path = "../falak-driver-postgres", version = "1.1.1", optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["json", "query"] }
+base64 = "0.22"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
+hmac = "0.13"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+ureq = { version = "3", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+falak-auth = { path = "../falak-auth", version = "1.1.1" }
+falak-driver-sqlite = { path = "../falak-driver-sqlite", version = "1.1.1" }
+falak-driver-postgres = { path = "../falak-driver-postgres", version = "1.1.1" }
+falak-migrate = { path = "../falak-migrate", version = "1.1.1" }
+falak-office = { path = "../falak-office", version = "1.1.1" }
+falak-runtime-native = { path = "../falak-runtime-native", version = "1.1.1", features = ["dev-auth"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }

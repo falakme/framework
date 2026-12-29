@@ -90,8 +90,63 @@ function renderShell(...content) {
     el("button", { class: state.app === null ? "on" : "", on: { click: () => observatoryView() } }, "Observatory"));
   const ents = state.schema ? el("nav", {}, ...state.schema.entities.map((e) =>
     el("button", { class: e.path === state.entity ? "on" : "", on: { click: () => openEntity(e.path) } },
-      e.admin.label || e.name))) : "";
+      e.admin.label || e.name)),
+    el("button", { class: state.entity === "__flows" ? "on" : "", on: { click: () => openFlows() } }, "Flows & Tasks")) : "";
   show(apps, ents, ...content);
+}
+
+async function openFlows() {
+  state.entity = "__flows";
+  renderShell(el("h1", {}, "Flows & Tasks"), el("p", { class: "note" }, "Loading..."));
+  const base = `/api/apps/${encodeURIComponent(state.app)}/flow`;
+  const [tasksRes, runsRes] = await Promise.allSettled([
+    api("GET", `${base}/tasks`),
+    api("GET", `${base}/runs?limit=25`),
+  ]);
+  const parts = [el("h1", {}, "Flows & Tasks")];
+  if (tasksRes.status === "fulfilled") {
+    const tasks = tasksRes.value.tasks || [];
+    const submit = async (t, decision) => {
+      try {
+        await api("POST", `${base}/tasks/${encodeURIComponent(t.wait_id)}/decisions`, {
+          decision,
+          expected_subject_digest: t.subject_digest,
+          expected_revision: t.subject_revision,
+          request_key: (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`,
+        });
+        openFlows();
+      } catch (e) { renderShell(...parts, errorLine(e)); }
+    };
+    parts.push(section("Pending approval tasks",
+      simpleTable(["Flow", "Step", "Role", "Rev", "Deadline", "Actions"],
+        tasks.map((t) => [
+          t.flow_name,
+          t.step_id,
+          t.role,
+          String(t.subject_revision),
+          when(Math.floor(t.deadline_ms / 1000)),
+          el("span", {},
+            el("button", { on: { click: () => submit(t, "approve") } }, "Approve"),
+            " ",
+            el("button", { on: { click: () => submit(t, "reject") } }, "Reject")),
+        ]))));
+  } else {
+    parts.push(section("Pending approval tasks", el("p", { class: "note" }, "No Flow endpoint enabled for this app.")));
+  }
+  if (runsRes.status === "fulfilled") {
+    const runs = runsRes.value.runs || [];
+    parts.push(section("Recent runs",
+      simpleTable(["Run", "Flow", "Rev", "Status", "Outcome", "Updated"],
+        runs.map((r) => [
+          r.run_id.slice(0, 8),
+          r.flow_name,
+          String(r.flow_revision),
+          r.status,
+          r.outcome || "",
+          when(Math.floor(r.updated_at_ms / 1000)),
+        ]))));
+  }
+  renderShell(...parts);
 }
 
 // The Observatory: objectives, the audit chain and emergency access, from Office.

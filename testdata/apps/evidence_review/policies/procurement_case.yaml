@@ -1,0 +1,9 @@
+schema_version: 1
+entity: procurement_case
+rules:
+  - id: owner_access
+    actions: [read, create, update]
+    allow: { owner: true }
+  - id: award_officer_access
+    actions: [read, update]
+    allow: { role: award_officer }

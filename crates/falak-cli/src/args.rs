@@ -29,6 +29,9 @@ pub enum Command {
     FlowCatalog,
     FlowGraph,
     FlowSimulate,
+    FlowRun,
+    FlowInspect,
+    FlowReplay,
     Doctor,
     Help,
     Version,
@@ -77,6 +80,10 @@ pub struct Extra {
     pub flow_name: Option<String>,
     pub input: Option<PathBuf>,
     pub decision: Option<String>,
+    pub key: Option<String>,
+    pub url: Option<String>,
+    pub run_id: Option<String>,
+    pub offline: bool,
 }
 
 pub const DEFAULT_PORT: u16 = 8787;
@@ -135,8 +142,14 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             Some("catalog") => Command::FlowCatalog,
             Some("graph") => Command::FlowGraph,
             Some("simulate") => Command::FlowSimulate,
+            Some("run") => Command::FlowRun,
+            Some("inspect") => Command::FlowInspect,
+            Some("replay") => Command::FlowReplay,
             _ => {
-                return Err("`flow` needs a subcommand: catalog, graph or simulate".into());
+                return Err(
+                    "`flow` needs a subcommand: catalog, graph, simulate, run, inspect or replay"
+                        .into(),
+                );
             }
         },
         Some("doctor") => Command::Doctor,
@@ -256,13 +269,26 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--decision" => {
                 args.extra.decision = Some(it.next().ok_or("`--decision` needs a value")?.clone());
             }
+            "--key" => {
+                args.extra.key = Some(it.next().ok_or("`--key` needs a value")?.clone());
+            }
+            "--url" => {
+                args.extra.url = Some(it.next().ok_or("`--url` needs a value")?.clone());
+            }
+            "--offline" => args.extra.offline = true,
             "-h" | "--help" => args.command = Command::Help,
             flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
             path => {
-                if matches!(args.command, Command::FlowGraph | Command::FlowSimulate)
-                    && args.extra.flow_name.is_none()
+                if matches!(
+                    args.command,
+                    Command::FlowGraph | Command::FlowSimulate | Command::FlowRun
+                ) && args.extra.flow_name.is_none()
                 {
                     args.extra.flow_name = Some(path.to_string());
+                } else if matches!(args.command, Command::FlowInspect | Command::FlowReplay)
+                    && args.extra.run_id.is_none()
+                {
+                    args.extra.run_id = Some(path.to_string());
                 } else if dir_set {
                     return Err(format!("unexpected extra argument `{path}`"));
                 } else {

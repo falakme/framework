@@ -1,0 +1,33 @@
+//! Native durable execution runtime for Falak Flow.
+//!
+//! Provides SQLite and PostgreSQL [`FlowStore`] adapters, an object-safe
+//! [`OperationRegistry`], policy-checked Core command and Office Compute adapters,
+//! UTC cron/event triggers, the [`FlowCoordinator`] loop, and the `/flow/v1` router.
+
+pub mod adapters;
+pub mod api;
+pub mod approval;
+pub mod effects;
+pub mod registry;
+pub mod scheduler;
+pub mod store;
+pub mod triggers;
+
+#[cfg(feature = "postgres")]
+pub use adapters::PostgresFlowStore;
+#[cfg(feature = "sqlite")]
+pub use adapters::SqliteFlowStore;
+pub use adapters::{CoreCommandOperation, OfficeComputeBridge};
+pub use api::{FlowApiState, flow_router};
+pub use approval::{DecisionRequest, DecisionResult, PendingTask};
+pub use effects::{EffectRecord, EffectStatus, ReconciliationOutcome, logical_effect_key};
+pub use registry::{
+    ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry, Registered,
+    StepContext, StepFuture,
+};
+pub use scheduler::FlowCoordinator;
+pub use store::{
+    AcceptTriggerRequest, AcceptTriggerResult, ClaimedStep, FlowStore, MetricsSnapshot, RunDetail,
+    RunSummary, StoreBudgetLedger, StoreError,
+};
+pub use triggers::{CronExpr, poll_outbox_events};

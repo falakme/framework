@@ -30,6 +30,8 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/v1/_office/compute/jobs", post(enqueue))
         .route("/v1/_office/compute/jobs/{id}", get(job_status))
+        .route("/v1/_office/compute/v2/app-jobs", post(app_enqueue))
+        .route("/v1/_office/compute/v2/app-jobs/{id}", get(app_job_status))
         .route("/v1/_office/compute/dead", get(dead))
         .route("/v1/_office/compute/lease", post(lease))
         .route(
@@ -218,6 +220,105 @@ async fn job_status(
         }
         let s = Queue::new(&o.db)
             .status(&id)
+            .await?
+            .ok_or_else(Error::not_found)?;
+        Ok(status_json(&s))
+    };
+    respond(StatusCode::OK, run.await, &rid, &inst)
+}
+
+async fn app_enqueue(
+    State(o): State<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (rid, inst) = (
+        extract_request_id(&headers),
+        "/v1/_office/compute/v2/app-jobs",
+    );
+    let run = async {
+        let app = o
+            .app_request(&axum::http::Method::POST, &uri, &headers, &body)
+            .await?;
+        let v = body_json(&body)?;
+        let job: IrJob = serde_json::from_value(v["job"].clone()).map_err(|_| {
+            Error::invalid_input("invalid_job", "`job` must be a compiled job contract.")
+        })?;
+        let payload = v["payload"].clone();
+        if let Err(problems) = falak_core::jobs::validate_payload(&job, &payload) {
+            return Err(Error::invalid_input("invalid_payload", problems.join("; ")));
+        }
+        let payload_text = payload.to_string();
+        if payload_text.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::invalid_input(
+                "payload_too_large",
+                "The payload is too large; store the data and pass its key.",
+            ));
+        }
+        let id_str = v["id"]
+            .as_str()
+            .ok_or_else(|| Error::invalid_input("missing_id", "`id` (UUID) is required."))?;
+        let id = falak_core::values::parse_uuid(id_str)
+            .ok_or_else(|| Error::invalid_input("invalid_id", "`id` must be a UUID."))?;
+        let tenant_id = v["tenant_id"].as_str().unwrap_or("").to_string();
+        let spec = serde_json::to_string(&job).unwrap_or_default();
+        let payload_digest = sha256_hex(payload_text.as_bytes());
+        let spec_digest = sha256_hex(spec.as_bytes());
+        let run_at = v["run_at_micros"]
+            .as_i64()
+            .unwrap_or_else(falak_contracts::support::wall_clock_micros);
+        let inserted = Queue::new(&o.db)
+            .enqueue_scoped(
+                &Job {
+                    id,
+                    kind: job.name.clone(),
+                    payload: payload_text.into_bytes(),
+                    attempts: 0,
+                    run_at_micros: run_at,
+                },
+                &spec,
+                job.max_attempts,
+                &app.name,
+                &tenant_id,
+                &payload_digest,
+                &spec_digest,
+            )
+            .await?;
+        o.audit(
+            &format!("app:{}", app.name),
+            "compute_app_job_queued",
+            &job.name,
+        )
+        .await;
+        Ok(json!({
+            "id": job_id_hex(&id),
+            "kind": job.name,
+            "duplicate": !inserted,
+        }))
+    };
+    respond(StatusCode::ACCEPTED, run.await, &rid, inst)
+}
+
+async fn app_job_status(
+    State(o): State<Shared>,
+    uri: axum::http::Uri,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (rid, inst) = (
+        extract_request_id(&headers),
+        format!("/v1/_office/compute/v2/app-jobs/{id}"),
+    );
+    let run = async {
+        let app = o
+            .app_request(&axum::http::Method::GET, &uri, &headers, &[])
+            .await?;
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::invalid_input("invalid_id", "`id` must be a job id."));
+        }
+        let s = Queue::new(&o.db)
+            .status_scoped(&id, &app.name)
             .await?
             .ok_or_else(Error::not_found)?;
         Ok(status_json(&s))

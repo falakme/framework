@@ -1,0 +1,20 @@
+schema_version: 1
+entity: evaluation_score
+owner: owner_id
+fields:
+  case_id: { type: uuid, required: true, indexed: true, references: procurement_case.id }
+  bid_id: { type: uuid, required: true, indexed: true, references: bid_submission.id }
+  bid_revision: { type: int64, required: true, default: 1 }
+  criteria_revision: { type: int64, required: true, default: 1 }
+  commercial_score: { type: int64, required: true, min: 0, max: 100 }
+  technical_score: { type: int64, required: true, min: 0, max: 100 }
+  delivery_score: { type: int64, required: true, min: 0, max: 100 }
+  risk_score: { type: int64, required: true, min: 0, max: 100 }
+  weighted_total_bps: { type: int64, required: true, min: 0, max: 10000 }
+  reviewer_id: { type: text, required: true, max_length: 120 }
+  status: { type: text, required: true, max_length: 50, default: draft }
+  owner_id: { type: uuid, required: true, indexed: true }
+admin:
+  label: Evaluation Scores
+  list_columns: [bid_revision, weighted_total_bps, status]
+  search_fields: [status]

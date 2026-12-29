@@ -1,0 +1,12 @@
+schema_version: 1
+entity: procurement_case
+owner: owner_id
+fields:
+  title: { type: text, required: true, max_length: 200 }
+  criteria_revision: { type: int64, required: true, default: 1 }
+  status: { type: text, required: true, max_length: 50, default: open }
+  owner_id: { type: uuid, required: true, indexed: true }
+admin:
+  label: Procurement Cases
+  list_columns: [title, criteria_revision, status]
+  search_fields: [title]

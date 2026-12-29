@@ -42,7 +42,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Build portable crates (wasm32)
-        run: cargo build --locked --target wasm32-unknown-unknown -p falak-contracts -p falak-core
+        run: cargo build --locked --target wasm32-unknown-unknown -p falak-contracts -p falak-core -p falak-flow
+      - name: Clippy Flow CLI features
+        run: cargo clippy -p falak-cli --features flow --all-targets -- -D warnings
+      - name: Flow recovery smoke test (SQLite restart)
+        run: bash scripts/smoke/flow-recovery.sh
       - name: Notebook smoke test
         run: bash scripts/smoke/notebook.sh
       - name: Isolation smoke test (SQLite)

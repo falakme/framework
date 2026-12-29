@@ -1,0 +1,20 @@
+{
+  "official_weights_bps": {
+    "commercial": 3500,
+    "technical": 3500,
+    "delivery": 1500,
+    "risk": 1500
+  },
+  "sensitivity_weights_bps": {
+    "commercial": 2500,
+    "technical": 4500,
+    "delivery": 1500,
+    "risk": 1500
+  },
+  "bids": [
+    { "code": "A", "commercial": 90, "technical": 88, "delivery": 80, "risk": 95, "mandatory_complete": true, "expected_official_bps": 8855, "expected_sensitivity_bps": 8835 },
+    { "code": "B", "commercial": 100, "technical": 68, "delivery": 75, "risk": 65, "mandatory_complete": true, "expected_official_bps": 7980, "expected_sensitivity_bps": 7660 },
+    { "code": "C", "commercial": 75, "technical": 98, "delivery": 95, "risk": 90, "mandatory_complete": true, "expected_official_bps": 8830, "expected_sensitivity_bps": 9060 },
+    { "code": "D", "commercial": 85, "technical": 85, "delivery": 90, "risk": 85, "mandatory_complete": true, "expected_official_bps": 8575, "expected_sensitivity_bps": 8575 }
+  ]
+}

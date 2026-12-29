@@ -1,0 +1,15 @@
+schema_version: 1
+entity: bid_submission
+owner: owner_id
+fields:
+  case_id: { type: uuid, required: true, indexed: true, references: procurement_case.id }
+  bidder_code: { type: text, required: true, max_length: 32 }
+  revision: { type: int64, required: true, default: 1 }
+  artifact_id: { type: text, required: true, max_length: 200 }
+  mandatory_complete: { type: bool, required: true, default: false }
+  status: { type: text, required: true, max_length: 50, default: received }
+  owner_id: { type: uuid, required: true, indexed: true }
+admin:
+  label: Bid Submissions
+  list_columns: [bidder_code, revision, mandatory_complete, status]
+  search_fields: [bidder_code]

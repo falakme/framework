@@ -1,0 +1,43 @@
+flow_version: 1
+name: evaluate_bid
+revision: 1
+trigger: { kind: manual, input: bid_ref }
+start: extract
+steps:
+  extract:
+    uses: documents.extract@1.0.0
+    with: { artifact_id: "$input.artifact_id" }
+    next: parallel_review
+  parallel_review:
+    kind: fork
+    branches: [technical_check, commercial_check]
+    join: merge_reviews
+  technical_check:
+    uses: ai.classify@1.0.0
+    with: { binding: technical_evidence, doc: "$steps.extract.output" }
+    next: merge_reviews
+  commercial_check:
+    uses: ai.classify@1.0.0
+    with: { binding: commercial_evidence, doc: "$steps.extract.output" }
+    next: merge_reviews
+  merge_reviews:
+    kind: join
+    branches: [technical_check, commercial_check]
+    next: award_gate
+  award_gate:
+    kind: approval
+    subject: "$input"
+    role: award_officer
+    timeout_seconds: 172800
+    routes: { approved: record, rejected: returned, expired: overdue }
+  record:
+    uses: core.command@1.0.0
+    with:
+      command: record_evaluation
+      id: "$input.score_id"
+      weighted_total_bps: "$input.weighted_total_bps"
+      status: verified
+    next: done
+  returned: { kind: end, outcome: revision_requested }
+  overdue: { kind: end, outcome: escalation_required }
+  done: { kind: end, outcome: evaluation_recorded }
