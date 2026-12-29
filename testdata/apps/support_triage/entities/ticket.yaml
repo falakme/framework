@@ -1,0 +1,13 @@
+schema_version: 1
+entity: ticket
+owner: owner_id
+fields:
+  title: { type: text, required: true, max_length: 200 }
+  body: { type: text, required: true, max_length: 10000 }
+  category: { type: text, max_length: 100 }
+  status: { type: text, required: true, max_length: 50, default: open }
+  owner_id: { type: uuid, required: true, indexed: true }
+admin:
+  label: Tickets
+  list_columns: [title, category, status]
+  search_fields: [title]

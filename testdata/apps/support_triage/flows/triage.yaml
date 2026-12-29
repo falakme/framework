@@ -1,0 +1,23 @@
+flow_version: 1
+name: triage
+revision: 1
+trigger: { kind: manual, input: ticket_ref }
+start: classify
+steps:
+  classify:
+    uses: ai.classify@1.0.0
+    with: { ticket: "$input", binding: ticket_labels }
+    next: confirm
+  confirm:
+    kind: approval
+    subject: "$steps.classify.output"
+    role: supervisor
+    timeout_seconds: 86400
+    routes: { approved: record, rejected: returned, expired: overdue }
+  record:
+    uses: core.command@1.0.0
+    with: { command: record_category, ticket: "$input", category: "$steps.classify.output.category" }
+    next: done
+  returned: { kind: end, outcome: revision_requested }
+  overdue: { kind: end, outcome: escalation_required }
+  done: { kind: end, outcome: recorded }

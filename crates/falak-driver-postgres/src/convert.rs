@@ -1,6 +1,5 @@
 //! Value conversion and parameter binding for PostgreSQL.
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use falak_contracts::{
     Result,
     driver::{Rows, Statement, Value},
@@ -9,6 +8,7 @@ use sqlx::{
     Arguments, Column, Row, TypeInfo, ValueRef,
     postgres::{PgArguments, PgRow},
 };
+use time::{OffsetDateTime, PrimitiveDateTime};
 use uuid::Uuid;
 
 use crate::error::map_sqlx_error;
@@ -40,8 +40,8 @@ pub fn bind_statement(statement: &Statement) -> PgArguments {
                 let _ = args.add(Uuid::from_bytes(*u));
             }
             Value::TimestampMicros(t) => {
-                let dt = DateTime::<Utc>::from_timestamp_micros(*t)
-                    .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+                let dt = OffsetDateTime::from_unix_timestamp_nanos(i128::from(*t) * 1_000)
+                    .unwrap_or(OffsetDateTime::UNIX_EPOCH);
                 let _ = args.add(dt);
             }
         }
@@ -109,12 +109,14 @@ pub fn rows_from_postgres(pg_rows: Vec<PgRow>) -> Result<Rows> {
                         Value::Uuid(*u.as_bytes())
                     }
                     "TIMESTAMPTZ" | "TIMESTAMP WITH TIME ZONE" => {
-                        let dt: DateTime<Utc> = row.try_get(i).map_err(map_sqlx_error)?;
-                        Value::TimestampMicros(dt.timestamp_micros())
+                        let dt: OffsetDateTime = row.try_get(i).map_err(map_sqlx_error)?;
+                        Value::TimestampMicros(dt.unix_timestamp_nanos().div_euclid(1_000) as i64)
                     }
                     "TIMESTAMP" | "TIMESTAMP WITHOUT TIME ZONE" => {
-                        let dt: NaiveDateTime = row.try_get(i).map_err(map_sqlx_error)?;
-                        Value::TimestampMicros(dt.and_utc().timestamp_micros())
+                        let dt: PrimitiveDateTime = row.try_get(i).map_err(map_sqlx_error)?;
+                        Value::TimestampMicros(
+                            dt.assume_utc().unix_timestamp_nanos().div_euclid(1_000) as i64,
+                        )
                     }
                     "JSON" | "JSONB" => {
                         if let Ok(v) = row.try_get::<serde_json::Value, _>(i) {
@@ -151,4 +153,36 @@ pub fn rows_from_postgres(pg_rows: Vec<PgRow>) -> Result<Rows> {
     }
 
     Ok(Rows { columns, rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn micros_round_trip(micros: i64) -> i64 {
+        let dt = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000)
+            .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        dt.unix_timestamp_nanos().div_euclid(1_000) as i64
+    }
+
+    #[test]
+    fn timestamp_micros_round_trip() {
+        let epoch = 0_i64;
+        let modern_utc = 1_798_568_608_123_456_i64; // 2026-12-29T18:23:28.123456Z
+        let pre_1970 = -86_400_123_456_i64; // 1969-12-30T23:57:56.544...Z
+        let pre_1970_subsecond = -1_i64;
+
+        assert_eq!(micros_round_trip(epoch), epoch);
+        assert_eq!(micros_round_trip(modern_utc), modern_utc);
+        assert_eq!(micros_round_trip(pre_1970), pre_1970);
+        assert_eq!(micros_round_trip(pre_1970_subsecond), pre_1970_subsecond);
+    }
+
+    #[test]
+    fn primitive_datetime_assumes_utc() {
+        let dt = OffsetDateTime::from_unix_timestamp_nanos(1_798_568_608_654_321_000_i128).unwrap();
+        let naive = PrimitiveDateTime::new(dt.date(), dt.time());
+        let micros = naive.assume_utc().unix_timestamp_nanos().div_euclid(1_000) as i64;
+        assert_eq!(micros, 1_798_568_608_654_321);
+    }
 }

@@ -119,7 +119,7 @@ Smoke tests live in `scripts/smoke/`, and CI runs them, including the PostgreSQL
 
 ## Status
 
-Version 1.1.0 is the current release. Core runs on SQLite, PostgreSQL and Cloudflare Workers
+Version 1.1.1 is the current release. Core runs on SQLite, PostgreSQL and Cloudflare Workers
 with D1. The schema, authorization, driver and API specifications are frozen at 1.0. The
 release history is in [CHANGELOG.md](./CHANGELOG.md).
 

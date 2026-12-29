@@ -369,6 +369,12 @@ pub fn add_tenant(dir: &Path, options: &Options, tenant: &str) -> Result<u8, Str
 }
 
 pub fn run(dir: &Path, options: &Options) -> Result<u8, String> {
+    if crate::flow::has_flow_sources(dir)? {
+        return Err(
+            "apps with `flows/` cannot be deployed to Cloudflare Workers / D1; Falak Flow runs on native hosts only"
+                .into(),
+        );
+    }
     let identity = match options.identity()? {
         // No flags, but enrolled with Office: follow Office.
         Identity::Local => match crate::office_cmd::load(dir)? {
@@ -645,5 +651,17 @@ mod tests {
             &[],
         );
         assert!(!text.contains("account_id"));
+    }
+
+    #[test]
+    fn rejects_deploying_apps_with_flows() {
+        let dir = std::env::temp_dir().join(format!("falak-deploy-flow-{}", std::process::id()));
+        let flows = dir.join("flows");
+        std::fs::create_dir_all(&flows).unwrap();
+        std::fs::write(flows.join("triage.yaml"), "flow_version: 1\n").unwrap();
+        let err = run(&dir, &opts(None, None)).unwrap_err();
+        assert!(err.contains("flows/"), "{err}");
+        assert!(err.contains("Workers"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

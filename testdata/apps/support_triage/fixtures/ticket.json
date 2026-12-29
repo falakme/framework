@@ -1,0 +1,6 @@
+{
+  "id": "00000000-0000-0000-0000-000000000101",
+  "revision": 1,
+  "title": "Invoice PDF fails to export",
+  "body": "When clicking Export PDF on invoice #4401 the spinner hangs indefinitely."
+}

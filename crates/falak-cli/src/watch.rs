@@ -20,7 +20,11 @@ pub fn fingerprint(dir: &Path) -> Vec<Entry> {
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name == "target" || name == "falak.lock" {
+            if name.starts_with('.')
+                || name == "target"
+                || name == "falak.lock"
+                || name == "falak-flow.lock"
+            {
                 continue;
             }
             if path.is_dir() {
@@ -54,6 +58,15 @@ mod tests {
         let before = fingerprint(&dir);
         fs::write(dir.join("falak.lock"), "x").unwrap();
         assert_eq!(fingerprint(&dir), before);
+        fs::write(dir.join("falak-flow.lock"), "y").unwrap();
+        assert_eq!(fingerprint(&dir), before);
+        let flows = dir.join("flows");
+        fs::create_dir_all(&flows).unwrap();
+        fs::write(flows.join("triage.yaml"), "flow_version: 1\n").unwrap();
+        let with_flow = fingerprint(&dir);
+        assert_ne!(with_flow, before);
+        fs::write(flows.join("triage.yaml"), "flow_version: 1\nrevision: 2\n").unwrap();
+        assert_ne!(fingerprint(&dir), with_flow);
         fs::write(dir.join("app.yaml"), "changed").unwrap();
         assert_ne!(fingerprint(&dir), before);
         fs::remove_dir_all(&dir).unwrap();

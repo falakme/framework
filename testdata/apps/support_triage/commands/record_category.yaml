@@ -1,0 +1,12 @@
+schema_version: 1
+command: record_category
+entity: ticket
+kind: update
+input:
+  id: { type: uuid, required: true }
+  category: { type: text, required: true, max_length: 100 }
+target: id
+set:
+  category: "$input.category"
+  status: categorized
+idempotent: true

@@ -1,0 +1,417 @@
+//! Optional Falak Flow CLI integration (`--features flow`).
+//!
+//! Keeps Core-only apps without `flows/` untouched. Builds compiled without the `flow`
+//! feature reject Flow apps and `falak flow` subcommands with a clear message.
+
+use std::{fs, path::Path};
+
+use falak_contracts::ir::Ir;
+use falak_core::diagnostics::Diagnostic;
+
+#[cfg(not(feature = "flow"))]
+const FLOW_DISABLED_MSG: &str = "Falak Flow is not enabled in this build (rebuild with `cargo build -p falak-cli --features flow`)";
+
+/// Returns `true` when `<dir>/flows` exists and holds at least one non-hidden file.
+pub fn has_flow_sources(dir: &Path) -> Result<bool, String> {
+    let flows_dir = dir.join("flows");
+    if !flows_dir.is_dir() {
+        return Ok(false);
+    }
+    let entries = fs::read_dir(&flows_dir)
+        .map_err(|e| format!("cannot read `{}`: {e}", flows_dir.display()))?;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with('.') && entry.path().is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(feature = "flow")]
+pub type FlowCompileResult = (
+    Vec<falak_flow::FlowPlan>,
+    Vec<falak_flow::FlowSourceFile>,
+    Vec<Diagnostic>,
+);
+
+/// Validate flows in `dir` against the compiled Core IR.
+#[cfg(feature = "flow")]
+pub fn compile_dir(dir: &Path, ir: &Ir) -> Result<FlowCompileResult, String> {
+    if !has_flow_sources(dir)? {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    let sources = read_flow_sources(dir)?;
+    let catalog = falak_flow::OperationCatalog::with_builtins();
+    let (plans, diags) = falak_flow::compile_sources(&sources, ir, &catalog);
+    Ok((plans, sources, diags))
+}
+
+#[cfg(feature = "flow")]
+pub fn check_flows(dir: &Path, ir: &Ir) -> Result<(usize, Vec<Diagnostic>), String> {
+    let (plans, sources, diags) = compile_dir(dir, ir)?;
+    let _ = plans;
+    Ok((sources.len(), diags))
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn check_flows(dir: &Path, _ir: &Ir) -> Result<(usize, Vec<Diagnostic>), String> {
+    if has_flow_sources(dir)? {
+        return Err(format!(
+            "this app defines workflows in `flows/`; {FLOW_DISABLED_MSG}"
+        ));
+    }
+    Ok((0, Vec::new()))
+}
+
+/// Validate and stage Flow outputs (`falak-flow.lock` and `.falak/flows/<name>.json`).
+/// Returns `Ok(Some(count))` on success, or `Ok(None)` if diagnostics contained errors.
+#[cfg(feature = "flow")]
+pub fn write_staged_flows(
+    dir: &Path,
+    ir: &Ir,
+    framework_version: &str,
+) -> Result<Option<usize>, String> {
+    if !has_flow_sources(dir)? {
+        return Ok(Some(0));
+    }
+    let (plans, sources, diags) = compile_dir(dir, ir)?;
+    let (errors, warnings) = crate::project::print_diagnostics(&diags);
+    if errors > 0 || falak_core::diagnostics::has_errors(&diags) {
+        eprintln!("flow build failed: {errors} error(s), {warnings} warning(s)");
+        return Ok(None);
+    }
+
+    let out = crate::project::ensure_private_out_dir(dir)?;
+    let staging = out.join("flows.staging");
+    if staging.exists() {
+        fs::remove_dir_all(&staging)
+            .map_err(|e| format!("cannot clear `{}`: {e}", staging.display()))?;
+    }
+    fs::create_dir_all(&staging)
+        .map_err(|e| format!("cannot create `{}`: {e}", staging.display()))?;
+
+    for plan in &plans {
+        let json = plan.to_canonical_json_pretty();
+        let target = staging.join(format!("{}.json", plan.name));
+        fs::write(&target, json)
+            .map_err(|e| format!("cannot write `{}`: {e}", target.display()))?;
+    }
+
+    let lock = falak_flow::lock::render(&plans, ir, framework_version, &sources);
+    let recorded = falak_flow::lock::recorded_core_ir_hash(&lock);
+    if recorded != Some(ir.content_hash.as_str()) {
+        return Err("internal: Flow lock Core IR digest mismatch".into());
+    }
+    let lock_tmp = dir.join("falak-flow.lock.tmp");
+    fs::write(&lock_tmp, &lock)
+        .map_err(|e| format!("cannot write `{}`: {e}", lock_tmp.display()))?;
+
+    let final_dir = out.join("flows");
+    if final_dir.exists() {
+        fs::remove_dir_all(&final_dir)
+            .map_err(|e| format!("cannot replace `{}`: {e}", final_dir.display()))?;
+    }
+    fs::rename(&staging, &final_dir)
+        .map_err(|e| format!("cannot activate `{}`: {e}", final_dir.display()))?;
+    fs::rename(&lock_tmp, dir.join("falak-flow.lock"))
+        .map_err(|e| format!("cannot activate falak-flow.lock: {e}"))?;
+
+    Ok(Some(plans.len()))
+}
+
+#[cfg(feature = "flow")]
+fn read_flow_sources(dir: &Path) -> Result<Vec<falak_flow::FlowSourceFile>, String> {
+    let flows_dir = dir.join("flows");
+    let mut names: Vec<String> = fs::read_dir(&flows_dir)
+        .map_err(|e| format!("cannot read `{}`: {e}", flows_dir.display()))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let full = flows_dir.join(&name);
+        let text = fs::read_to_string(&full)
+            .map_err(|e| format!("cannot read `{}`: {e}", full.display()))?;
+        out.push(falak_flow::FlowSourceFile {
+            path: format!("flows/{name}"),
+            text,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_catalog(as_json: bool) -> Result<u8, String> {
+    let catalog = falak_flow::OperationCatalog::with_builtins();
+    let ops = catalog.list();
+    if as_json {
+        let json = serde_json::to_string_pretty(&ops)
+            .map_err(|e| format!("cannot serialize catalog: {e}"))?;
+        println!("{json}");
+    } else {
+        for op in ops {
+            println!(
+                "{:<26} {:<20} {:<14} {}",
+                op.id(),
+                format!("{:?}", op.effect_class),
+                format!("{:?}", op.classification),
+                op.description
+            );
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_catalog(_as_json: bool) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_graph(dir: &Path, name: &str, format: &str) -> Result<u8, String> {
+    if format != "mermaid" {
+        return Err(format!(
+            "unsupported graph format `{format}` (supported: mermaid)"
+        ));
+    }
+    let outcome = crate::project::compile_dir(dir)?;
+    let (_, _) = crate::project::print_diagnostics(&outcome.diagnostics);
+    let Some(compiled) = outcome.compiled else {
+        return Ok(1);
+    };
+    let (plans, _, diags) = compile_dir(dir, &compiled.ir)?;
+    let (errors, _) = crate::project::print_diagnostics(&diags);
+    if errors > 0 {
+        return Ok(1);
+    }
+    let plan = plans
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| format!("flow `{name}` not found in `{}`", dir.display()))?;
+    print!("{}", falak_flow::to_mermaid(plan));
+    Ok(0)
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_graph(_dir: &Path, _name: &str, _format: &str) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}
+
+#[cfg(feature = "flow")]
+pub fn cmd_simulate(
+    dir: &Path,
+    name: &str,
+    input_path: Option<&Path>,
+    decision: &str,
+    as_json: bool,
+) -> Result<u8, String> {
+    use falak_flow::transition::{Event, RunState, TransitionCommand, WaitDecision, apply};
+
+    if !matches!(decision, "approved" | "rejected" | "expired") {
+        return Err(format!(
+            "invalid `--decision` `{decision}` (expected approved, rejected or expired)"
+        ));
+    }
+
+    let outcome = crate::project::compile_dir(dir)?;
+    let (_, _) = crate::project::print_diagnostics(&outcome.diagnostics);
+    let Some(compiled) = outcome.compiled else {
+        return Ok(1);
+    };
+    let (plans, _, diags) = compile_dir(dir, &compiled.ir)?;
+    let (errors, _) = crate::project::print_diagnostics(&diags);
+    if errors > 0 {
+        return Ok(1);
+    }
+    let plan = plans
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| format!("flow `{name}` not found in `{}`", dir.display()))?;
+
+    let input: serde_json::Value = match input_path {
+        Some(p) => {
+            let text = fs::read_to_string(p)
+                .map_err(|e| format!("cannot read input `{}`: {e}", p.display()))?;
+            serde_json::from_str(&text)
+                .map_err(|e| format!("invalid JSON in `{}`: {e}", p.display()))?
+        }
+        None => serde_json::json!({ "id": "sim-input", "revision": 1 }),
+    };
+    let input_revision = input
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+
+    let mut now_ms: i64 = 1_000_000;
+    let mut state = RunState::new(plan, "sim-001", input, input_revision);
+    let mut pending = apply(plan, &mut state, Event::Start, now_ms).map_err(|e| e.to_string())?;
+
+    for _ in 0..100 {
+        // Claim any ready action steps deterministically.
+        let ready: Vec<String> = state
+            .steps
+            .iter()
+            .filter(|(_, s)| s.status == falak_flow::transition::StepStatus::Ready)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !ready.is_empty() {
+            for step_id in ready {
+                now_ms += 100;
+                let cmds = apply(
+                    plan,
+                    &mut state,
+                    Event::Claim {
+                        step_id: step_id.clone(),
+                        worker_id: "fixture-sim".into(),
+                        lease_ms: 30_000,
+                    },
+                    now_ms,
+                )
+                .map_err(|e| e.to_string())?;
+                pending.extend(cmds);
+            }
+        }
+
+        if pending.is_empty() {
+            break;
+        }
+        let batch = std::mem::take(&mut pending);
+        for cmd in batch {
+            match cmd {
+                TransitionCommand::DispatchAction {
+                    step_id,
+                    uses,
+                    input,
+                    fencing_token,
+                    ..
+                } => {
+                    now_ms += 250;
+                    let output = fixture_output(&uses, &input, input_revision);
+                    let next = apply(
+                        plan,
+                        &mut state,
+                        Event::Complete {
+                            step_id,
+                            fencing_token,
+                            output,
+                        },
+                        now_ms,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    pending.extend(next);
+                }
+                TransitionCommand::AwaitApproval {
+                    wait_id,
+                    subject_digest,
+                    deadline_ms,
+                    ..
+                } => {
+                    let next = match decision {
+                        "approved" => {
+                            now_ms += 500;
+                            apply(
+                                plan,
+                                &mut state,
+                                Event::ResolveWait {
+                                    wait_id,
+                                    decision: WaitDecision::Approve,
+                                    expected_subject_digest: subject_digest,
+                                    expected_revision: input_revision,
+                                    actor: "sim-supervisor".into(),
+                                },
+                                now_ms,
+                            )
+                        }
+                        "rejected" => {
+                            now_ms += 500;
+                            apply(
+                                plan,
+                                &mut state,
+                                Event::ResolveWait {
+                                    wait_id,
+                                    decision: WaitDecision::Reject,
+                                    expected_subject_digest: subject_digest,
+                                    expected_revision: input_revision,
+                                    actor: "sim-supervisor".into(),
+                                },
+                                now_ms,
+                            )
+                        }
+                        _ => {
+                            now_ms = deadline_ms;
+                            apply(plan, &mut state, Event::Tick, now_ms)
+                        }
+                    }
+                    .map_err(|e| e.to_string())?;
+                    pending.extend(next);
+                }
+                TransitionCommand::RunCompleted { .. }
+                | TransitionCommand::NeedsReconciliation { .. } => {}
+            }
+        }
+    }
+
+    if as_json {
+        let json = serde_json::to_string_pretty(&state)
+            .map_err(|e| format!("cannot serialize simulation state: {e}"))?;
+        println!("{json}");
+    } else {
+        println!(
+            "flow: {} rev {} (sha256:{})",
+            plan.name, plan.revision, plan.content_hash
+        );
+        println!(
+            "status: {:?}  outcome: {}",
+            state.status,
+            state.outcome.as_deref().unwrap_or("<none>")
+        );
+        for ev in &state.events {
+            println!(
+                "  #{:<2} t={} {:<22} step={:<10} {}",
+                ev.seq,
+                ev.at_ms,
+                ev.kind,
+                ev.step_id.as_deref().unwrap_or("-"),
+                ev.detail
+            );
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(not(feature = "flow"))]
+pub fn cmd_simulate(
+    _dir: &Path,
+    _name: &str,
+    _input_path: Option<&Path>,
+    _decision: &str,
+    _as_json: bool,
+) -> Result<u8, String> {
+    Err(FLOW_DISABLED_MSG.into())
+}
+
+#[cfg(feature = "flow")]
+fn fixture_output(uses: &str, input: &serde_json::Value, revision: u64) -> serde_json::Value {
+    match uses {
+        "ai.classify@1.0.0" => serde_json::json!({
+            "category": "billing",
+            "confidence_bps": 9200,
+            "source_revision": revision,
+        }),
+        "core.command@1.0.0" => serde_json::json!({
+            "command": input.get("command").and_then(serde_json::Value::as_str).unwrap_or("unknown"),
+            "applied": true,
+        }),
+        "documents.extract@1.0.0" => serde_json::json!({
+            "artifact_id": input.get("artifact_id").and_then(serde_json::Value::as_str).unwrap_or("fixture-doc"),
+            "pages": 1,
+            "spans": [],
+        }),
+        _ => serde_json::json!({ "ok": true }),
+    }
+}

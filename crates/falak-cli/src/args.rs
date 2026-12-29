@@ -26,6 +26,9 @@ pub enum Command {
     BreakGlassApprove,
     BreakGlassClaim,
     BreakGlassList,
+    FlowCatalog,
+    FlowGraph,
+    FlowSimulate,
     Doctor,
     Help,
     Version,
@@ -69,6 +72,11 @@ pub struct Extra {
     pub id: Option<String>,
     pub app: Option<String>,
     pub tier: Option<u8>,
+    pub json: bool,
+    pub format: Option<String>,
+    pub flow_name: Option<String>,
+    pub input: Option<PathBuf>,
+    pub decision: Option<String>,
 }
 
 pub const DEFAULT_PORT: u16 = 8787;
@@ -121,6 +129,14 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 return Err(
                     "`breakglass` needs a subcommand: request, approve, claim or list".into(),
                 );
+            }
+        },
+        Some("flow") => match it.next().map(String::as_str) {
+            Some("catalog") => Command::FlowCatalog,
+            Some("graph") => Command::FlowGraph,
+            Some("simulate") => Command::FlowSimulate,
+            _ => {
+                return Err("`flow` needs a subcommand: catalog, graph or simulate".into());
             }
         },
         Some("doctor") => Command::Doctor,
@@ -230,14 +246,29 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--out" => {
                 args.out = Some(PathBuf::from(it.next().ok_or("`--out` needs a value")?));
             }
+            "--json" => args.extra.json = true,
+            "--format" => {
+                args.extra.format = Some(it.next().ok_or("`--format` needs a value")?.clone());
+            }
+            "--input" => {
+                args.extra.input = Some(PathBuf::from(it.next().ok_or("`--input` needs a value")?));
+            }
+            "--decision" => {
+                args.extra.decision = Some(it.next().ok_or("`--decision` needs a value")?.clone());
+            }
             "-h" | "--help" => args.command = Command::Help,
             flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
             path => {
-                if dir_set {
+                if matches!(args.command, Command::FlowGraph | Command::FlowSimulate)
+                    && args.extra.flow_name.is_none()
+                {
+                    args.extra.flow_name = Some(path.to_string());
+                } else if dir_set {
                     return Err(format!("unexpected extra argument `{path}`"));
+                } else {
+                    args.dir = PathBuf::from(path);
+                    dir_set = true;
                 }
-                args.dir = PathBuf::from(path);
-                dir_set = true;
             }
         }
     }
@@ -302,6 +333,32 @@ mod tests {
     fn no_arguments_shows_help() {
         assert_eq!(p("").unwrap().command, Command::Help);
         assert_eq!(p("check --help").unwrap().command, Command::Help);
+    }
+
+    #[test]
+    fn flow_commands() {
+        let c = p("flow catalog --json").unwrap();
+        assert_eq!(c.command, Command::FlowCatalog);
+        assert!(c.extra.json);
+
+        let g = p("flow graph triage testdata/apps/support_triage --format mermaid").unwrap();
+        assert_eq!(g.command, Command::FlowGraph);
+        assert_eq!(g.extra.flow_name.as_deref(), Some("triage"));
+        assert_eq!(g.dir, PathBuf::from("testdata/apps/support_triage"));
+        assert_eq!(g.extra.format.as_deref(), Some("mermaid"));
+
+        let s =
+            p("flow simulate triage app --input fix/t.json --decision approved --json").unwrap();
+        assert_eq!(s.command, Command::FlowSimulate);
+        assert_eq!(s.extra.flow_name.as_deref(), Some("triage"));
+        assert_eq!(s.dir, PathBuf::from("app"));
+        assert_eq!(s.extra.input, Some(PathBuf::from("fix/t.json")));
+        assert_eq!(s.extra.decision.as_deref(), Some("approved"));
+        assert!(s.extra.json);
+
+        assert!(p("flow").is_err());
+        assert!(p("flow nope").is_err());
+        assert!(p("flow graph triage dir extra").is_err());
     }
 
     #[test]

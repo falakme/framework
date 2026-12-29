@@ -1,0 +1,19 @@
+[package]
+name = "falak-flow"
+description = "Portable Falak Flow compiler, validator, lock renderer and pure state machine. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+falak-contracts.workspace = true
+falak-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

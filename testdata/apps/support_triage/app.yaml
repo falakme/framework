@@ -1,0 +1,7 @@
+schema_version: 1
+name: support-triage
+version: "0.1.0"
+description: Synthetic support ticket triage fixture for Falak Flow.
+tenancy: none
+trust_tier: standard
+drivers: [sqlite, postgres]

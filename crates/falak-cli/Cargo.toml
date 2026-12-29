@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+flow = ["dep:falak-flow"]
+
 [[bin]]
 name = "falak"
 path = "src/main.rs"
@@ -21,6 +25,7 @@ falak-auth = { path = "../falak-auth", version = "1.1.1" }
 falak-contracts.workspace = true
 serde.workspace = true
 falak-core.workspace = true
+falak-flow = { workspace = true, optional = true }
 falak-driver-sqlite = { path = "../falak-driver-sqlite", version = "1.1.1" }
 falak-driver-postgres = { path = "../falak-driver-postgres", version = "1.1.1" }
 falak-federation = { path = "../falak-federation", version = "1.1.1" }

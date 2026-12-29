@@ -3,6 +3,7 @@
 mod args;
 mod deploy;
 mod doctor;
+mod flow;
 mod init;
 mod migrate_cmd;
 mod office_cmd;
@@ -57,6 +58,11 @@ COMMANDS:
                                  Ask for time-limited emergency access (raises an alert)
     breakglass approve|claim|list --office <url> --email <e> --password-env <VAR> [--id <id>]
                                  A second person approves (required for tier 3); the requester claims the token
+    flow catalog [--json]        (preview, --features flow) List registered Flow operations
+    flow graph <name> [dir] [--format mermaid]
+                                 Render a Flow plan as a Mermaid diagram
+    flow simulate <name> [dir] [--input <file>] [--decision approved|rejected|expired] [--json]
+                                 Simulate a Flow offline with fixture handlers and a fake clock
     doctor [dir] [--port <n>]    Check this machine and the app
 
 OPTIONS:
@@ -132,24 +138,66 @@ fn run(
         Command::Check => {
             let outcome = project::compile_dir(dir)?;
             let (errors, warnings) = project::print_diagnostics(&outcome.diagnostics);
-            if outcome.compiled.is_some() {
-                println!("ok: {} files, {warnings} warning(s)", outcome.sources);
-                Ok(0)
-            } else {
+            let Some(compiled) = outcome.compiled else {
                 eprintln!("failed: {errors} error(s), {warnings} warning(s)");
-                Ok(1)
+                return Ok(1);
+            };
+            let (flow_sources, flow_diags) = flow::check_flows(dir, &compiled.ir)?;
+            let (flow_errors, flow_warnings) = project::print_diagnostics(&flow_diags);
+            if flow_errors > 0 {
+                eprintln!("failed: {flow_errors} error(s), {flow_warnings} warning(s)");
+                return Ok(1);
             }
+            if flow_sources > 0 {
+                println!(
+                    "ok: {} files, {flow_sources} flow(s), {} warning(s)",
+                    outcome.sources,
+                    warnings + flow_warnings
+                );
+            } else {
+                println!("ok: {} files, {warnings} warning(s)", outcome.sources);
+            }
+            Ok(0)
         }
-        Command::Build => match project::build(dir)? {
-            Some(c) => {
+        Command::Build => {
+            let outcome = project::compile_dir(dir)?;
+            let (errors, warnings) = project::print_diagnostics(&outcome.diagnostics);
+            let Some(compiled) = outcome.compiled else {
+                eprintln!("build failed: {errors} error(s), {warnings} warning(s)");
+                return Ok(1);
+            };
+            if flow::has_flow_sources(dir)? {
+                let (_, flow_diags) = flow::check_flows(dir, &compiled.ir)?;
+                let (flow_errors, flow_warnings) = project::print_diagnostics(&flow_diags);
+                if flow_errors > 0 {
+                    eprintln!("build failed: {flow_errors} error(s), {flow_warnings} warning(s)");
+                    return Ok(1);
+                }
+            }
+            let Some(c) = project::build(dir)? else {
+                return Ok(1);
+            };
+            #[cfg(feature = "flow")]
+            let flow_count = match flow::write_staged_flows(dir, &c.ir, project::FRAMEWORK_VERSION)?
+            {
+                Some(n) => n,
+                None => return Ok(1),
+            };
+            #[cfg(not(feature = "flow"))]
+            let flow_count = 0_usize;
+            if flow_count > 0 {
+                println!(
+                    "built {} {} (ir sha256:{}, {flow_count} flow(s))",
+                    c.ir.app.name, c.ir.app.version, c.ir.content_hash
+                );
+            } else {
                 println!(
                     "built {} {} (ir sha256:{})",
                     c.ir.app.name, c.ir.app.version, c.ir.content_hash
                 );
-                Ok(0)
             }
-            None => Ok(1),
-        },
+            Ok(0)
+        }
         Command::Openapi => match project::build(dir)? {
             Some(c) => {
                 let doc = falak_core::openapi::generate(&c.ir);
@@ -255,6 +303,23 @@ fn run(
         | Command::BreakGlassApprove
         | Command::BreakGlassClaim
         | Command::BreakGlassList => ops_cmd::breakglass(command, &extra),
+        Command::FlowCatalog => flow::cmd_catalog(extra.json),
+        Command::FlowGraph => {
+            let flow_name = extra
+                .flow_name
+                .as_deref()
+                .ok_or("`flow graph` needs a flow name")?;
+            let format = extra.format.as_deref().unwrap_or("mermaid");
+            flow::cmd_graph(dir, flow_name, format)
+        }
+        Command::FlowSimulate => {
+            let flow_name = extra
+                .flow_name
+                .as_deref()
+                .ok_or("`flow simulate` needs a flow name")?;
+            let decision = extra.decision.as_deref().unwrap_or("approved");
+            flow::cmd_simulate(dir, flow_name, extra.input.as_deref(), decision, extra.json)
+        }
         Command::Deploy => {
             deploy_options.name = name;
             deploy::run(dir, &deploy_options)
