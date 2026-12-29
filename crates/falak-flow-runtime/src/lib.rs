@@ -25,8 +25,8 @@ pub use api::{FlowApiState, flow_router};
 pub use approval::{DecisionRequest, DecisionResult, PendingTask};
 pub use effects::{EffectRecord, EffectStatus, ReconciliationOutcome, logical_effect_key};
 pub use registry::{
-    ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry, Registered,
-    StepContext, StepFuture,
+    AiTaskOperation, ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry,
+    Registered, StepContext, StepFuture, register_ai_operations,
 };
 pub use replay::{ReplayMismatch, ReplayReport, replay_historical_run};
 pub use scheduler::{FlowCoordinator, SchedulerConfig, SchedulerDiagnosticsSnapshot};
@@ -34,7 +34,7 @@ pub use sdk::{DescriptorBuilder, TypedOpAdapter, TypedOperation};
 pub use store::{
     AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome, AuditEventView,
     ClaimedStep, DeploymentSummary, FlowStore, MetricsSnapshot, ModelCallRecord, RunDetail,
-    RunSummary, StoreBudgetLedger, StoreError,
+    RunSummary, StoreBudgetLedger, StoreError, StoreModelCallSink,
 };
 pub use triggers::{CronExpr, poll_outbox_events};
 pub use wasm_boundary::{

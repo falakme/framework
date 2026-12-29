@@ -22,6 +22,11 @@ fn sample_binding(allowed: Vec<DataClassification>) -> ModelBinding {
         allowed_classifications: allowed,
         allow_private_endpoint: false,
         prompt_revision: "v1".into(),
+        max_response_bytes: None,
+        timeout_ms: None,
+        max_retries: 0,
+        fallbacks: vec![],
+        allowed_regions: vec![],
     }
 }
 

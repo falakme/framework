@@ -223,7 +223,117 @@ pub fn builtins() -> Vec<Descriptor> {
             idempotent: true,
             examples: vec![json!({ "artifact_id": "doc-001" })],
         },
+        ai_op_descriptor(
+            "ai.extract",
+            "Extract structured fields from text or document spans using a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "content": {} },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.generate",
+            "Generate structured text or a proposed response using a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "prompt": { "type": "string" } },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.summarize",
+            "Summarize text or records into a structured JSON summary via a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "content": {} },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.embed",
+            "Compute vector embeddings for input text via a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "text": { "type": "string" } },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.compare",
+            "Compare multiple candidates or documents using a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "items": { "type": "array" } },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.route",
+            "Select a destination queue, team, or workflow branch using a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "input": {} },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
+        ai_op_descriptor(
+            "ai.validate",
+            "Validate content or extracted facts against rules using a named model binding.",
+            json!({
+                "type": "object",
+                "properties": { "binding": { "type": "string" }, "input": {} },
+                "required": ["binding"],
+                "additionalProperties": true
+            }),
+            json!({ "type": "object" }),
+        ),
     ]
+}
+
+fn ai_op_descriptor(
+    name: &str,
+    description: &str,
+    input_schema: serde_json::Value,
+    output_schema: serde_json::Value,
+) -> Descriptor {
+    Descriptor {
+        name: name.into(),
+        version: "1.0.0".into(),
+        description: description.into(),
+        capabilities: vec!["model.infer".into()],
+        effect_class: EffectClass::ReadOrInference,
+        classification: DataClassification::Confidential,
+        default_timeout_seconds: 30,
+        max_timeout_seconds: 300,
+        host_api: HOST_API_VERSION.into(),
+        input_schema,
+        output_schema,
+        config_schema: json!({
+            "type": "object",
+            "properties": {
+                "provider": { "type": "string" },
+                "model": { "type": "string" }
+            }
+        }),
+        required_permissions: vec!["model.infer".into()],
+        default_retry: Some(RetryPolicy::default()),
+        cost_unit: Some("microcents".into()),
+        idempotent: true,
+        examples: vec![json!({ "binding": "default" })],
+    }
 }
 
 #[cfg(test)]

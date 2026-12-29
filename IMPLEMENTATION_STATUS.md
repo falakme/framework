@@ -12,8 +12,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 2 | Concurrent bounded scheduler & multi-step / nested fork-join (§3.2, §3.6) | done |
 | 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | done |
 | 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | done |
-| 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | in progress |
-| 6 | Real document intelligence pipeline (§6) | pending |
+| 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | done |
+| 6 | Real document intelligence pipeline (§6) | in progress |
 | 7 | Full Falak Office Compute integration (§7) | pending |
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | pending |
 | 9 | Complete CLI & updated generated clients (§11) | pending |
@@ -68,13 +68,13 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Working `custom_operation.rs` example
 
 ### §5 AI model infrastructure
-- [ ] Declarative `models.yaml` config; remove hardcoded `ticket_labels` from `serve.rs`
-- [ ] Multi-provider gateway (`openai_compatible`, `local_http`, `fixture` with no silent fallback)
-- [ ] Policy-respecting fallbacks, `max_response_bytes`, retries, explicit integer pricing
-- [ ] Persistent `falak_flow_model_calls` logging
-- [ ] Multi-scope persistent budgets (app, tenant, workflow, run, daily, monthly, tokens)
-- [ ] All 8 AI ops (`ai.classify`, `ai.extract`, `ai.generate`, `ai.summarize`, `ai.embed`, `ai.compare`, `ai.route`, `ai.validate`)
-- [ ] Mock OpenAI-compatible HTTP server tests
+- [x] Declarative `models.yaml` config; remove hardcoded `ticket_labels` from `serve.rs`
+- [x] Multi-provider gateway (`openai_compatible`, `local_http`, `fixture` with no silent fallback)
+- [x] Policy-respecting fallbacks, `max_response_bytes`, retries, explicit integer pricing
+- [x] Persistent `falak_flow_model_calls` logging
+- [x] Multi-scope persistent budgets (app, tenant, workflow, run, daily, monthly, tokens)
+- [x] All 8 AI ops (`ai.classify`, `ai.extract`, `ai.generate`, `ai.summarize`, `ai.embed`, `ai.compare`, `ai.route`, `ai.validate`)
+- [x] Mock OpenAI-compatible HTTP server tests
 
 ### §6 Document intelligence
 - [ ] Real extractors for PDF, DOCX, XLSX, CSV, JSON, plain text

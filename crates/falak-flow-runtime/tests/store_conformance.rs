@@ -86,6 +86,11 @@ fn make_registry(
         ],
         allow_private_endpoint: false,
         prompt_revision: "v1".into(),
+        max_response_bytes: None,
+        timeout_ms: None,
+        max_retries: 0,
+        fallbacks: vec![],
+        allowed_regions: vec![],
     };
     let gw = Arc::new(ModelGateway::new(Arc::new(FixtureProvider::new())).with_binding(binding));
     reg.register(Arc::new(ClassifyOperation::new(gw))).unwrap();

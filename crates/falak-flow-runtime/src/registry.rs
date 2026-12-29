@@ -8,11 +8,11 @@ use std::{
 };
 
 use falak_flow::{
-    DataClassification, Descriptor, ErrorClass, OperationCatalog, StepError,
+    Descriptor, ErrorClass, OperationCatalog, StepError,
     catalog::builtins as builtin_descriptors,
 };
 use falak_models::{
-    DocumentRef, FixtureDocumentExtractor, InferenceRequest, ModelGateway, ScanStatus,
+    CallContext, DocumentRef, FixtureDocumentExtractor, InferenceRequest, ModelGateway, ScanStatus,
 };
 use serde_json::{Value as JsonValue, json};
 
@@ -78,58 +78,191 @@ impl OperationRegistry {
 
 /// Built-in `ai.classify@1.0.0` operation backed by [`ModelGateway`].
 pub struct ClassifyOperation {
-    descriptor: Descriptor,
-    gateway: Arc<ModelGateway>,
+    inner: AiTaskOperation,
 }
 
 impl ClassifyOperation {
     pub fn new(gateway: Arc<ModelGateway>) -> Self {
-        let descriptor = builtin_descriptors()
-            .into_iter()
-            .find(|d| d.id() == "ai.classify@1.0.0")
-            .expect("built-in ai.classify@1.0.0 exists");
         Self {
-            descriptor,
-            gateway,
+            inner: AiTaskOperation::new(
+                "ai.classify@1.0.0",
+                "Classify the supplied input into a structured JSON object.",
+                vec!["category".into()],
+                gateway,
+            ),
         }
     }
 }
 
 impl Operation for ClassifyOperation {
     fn descriptor(&self) -> &Descriptor {
+        self.inner.descriptor()
+    }
+
+    fn run<'a>(&'a self, ctx: StepContext, input: JsonValue) -> StepFuture<'a> {
+        self.inner.run(ctx, input)
+    }
+}
+
+/// Shared runtime adapter backing all 8 `ai.*@1.0.0` operations through one [`ModelGateway`].
+pub struct AiTaskOperation {
+    descriptor: Descriptor,
+    system_prompt: String,
+    required_output_fields: Vec<String>,
+    gateway: Arc<ModelGateway>,
+}
+
+impl AiTaskOperation {
+    pub fn new(
+        op_id: &str,
+        system_prompt: impl Into<String>,
+        required_output_fields: Vec<String>,
+        gateway: Arc<ModelGateway>,
+    ) -> Self {
+        let descriptor = builtin_descriptors()
+            .into_iter()
+            .find(|d| d.id() == op_id)
+            .unwrap_or_else(|| panic!("built-in operation `{op_id}` exists"));
+        Self {
+            descriptor,
+            system_prompt: system_prompt.into(),
+            required_output_fields,
+            gateway,
+        }
+    }
+}
+
+impl Operation for AiTaskOperation {
+    fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
 
     fn run<'a>(&'a self, ctx: StepContext, input: JsonValue) -> StepFuture<'a> {
-        let binding = input
+        let Some(binding) = input
             .get("binding")
             .and_then(JsonValue::as_str)
-            .unwrap_or("ticket_labels")
-            .to_string();
+            .map(str::to_string)
+        else {
+            return Box::pin(async move {
+                Err(StepError::new(
+                    ErrorClass::InvalidInput,
+                    "missing_binding",
+                    "`binding` field is required for AI operations",
+                ))
+            });
+        };
+        let payload = input
+            .get("input")
+            .or_else(|| input.get("ticket"))
+            .or_else(|| input.get("content"))
+            .cloned()
+            .unwrap_or(input);
+        let prompt_revision = self
+            .gateway
+            .binding(&binding)
+            .map_or_else(|| "v1".into(), |b| b.prompt_revision.clone());
+        let system_prompt = self.system_prompt.clone();
+        let required_output_fields = self.required_output_fields.clone();
+        let classification = self.descriptor.classification;
+        let max_output_tokens = self
+            .gateway
+            .binding(&binding)
+            .map_or(256, |b| b.max_output_tokens);
+        let timeout_ms = self
+            .gateway
+            .binding(&binding)
+            .and_then(|b| b.timeout_ms)
+            .unwrap_or(30_000);
         let req = InferenceRequest {
-            binding: binding.clone(),
-            prompt_revision: self
-                .gateway
-                .binding(&binding)
-                .map_or_else(|| "v1".into(), |b| b.prompt_revision.clone()),
-            system_prompt: "Classify the supplied input into a structured JSON object.".into(),
-            input: input.get("ticket").cloned().unwrap_or(input),
-            required_output_fields: vec!["category".into()],
-            classification: DataClassification::Confidential,
-            max_output_tokens: 256,
-            timeout_ms: 15_000,
+            binding,
+            prompt_revision,
+            system_prompt,
+            input: payload,
+            required_output_fields,
+            classification,
+            max_output_tokens,
+            timeout_ms,
             request_key: ctx.effect_key.clone(),
         };
+        let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
         let scope = format!("app:{}", ctx.app);
+        let call_ctx = CallContext {
+            app: ctx.app.clone(),
+            tenant: ctx.tenant.clone(),
+            workflow: String::new(),
+            run_id: ctx.run_id.clone(),
+            step_id: ctx.step_id.clone(),
+            ..Default::default()
+        }
+        .with_now_ms(now_ms);
         Box::pin(async move {
             let resp = self
                 .gateway
-                .call(&scope, &req)
+                .call_with_context(&scope, &call_ctx, &req)
                 .await
                 .map_err(|e| e.to_step_error())?;
             Ok(resp.output)
         })
     }
+}
+
+/// Register all 8 built-in AI operations backed by a shared [`ModelGateway`].
+pub fn register_ai_operations(
+    reg: &mut OperationRegistry,
+    gateway: Arc<ModelGateway>,
+) -> Result<(), String> {
+    let specs: &[(&str, &str, &[&str])] = &[
+        (
+            "ai.classify@1.0.0",
+            "Classify the supplied input into a structured JSON object.",
+            &["category"],
+        ),
+        (
+            "ai.extract@1.0.0",
+            "Extract structured fields from the supplied content into JSON.",
+            &[],
+        ),
+        (
+            "ai.generate@1.0.0",
+            "Generate a structured JSON response based on the supplied prompt and context.",
+            &[],
+        ),
+        (
+            "ai.summarize@1.0.0",
+            "Summarize the supplied input into a concise JSON summary.",
+            &[],
+        ),
+        (
+            "ai.embed@1.0.0",
+            "Return vector embeddings as JSON for the supplied text.",
+            &[],
+        ),
+        (
+            "ai.compare@1.0.0",
+            "Compare the supplied candidates and return structured findings as JSON.",
+            &[],
+        ),
+        (
+            "ai.route@1.0.0",
+            "Determine the appropriate routing target and rationale as JSON.",
+            &[],
+        ),
+        (
+            "ai.validate@1.0.0",
+            "Validate the supplied input against the specified criteria and return JSON.",
+            &[],
+        ),
+    ];
+    for (op_id, prompt, required) in specs {
+        let req_fields = required.iter().map(|s| (*s).to_string()).collect();
+        reg.register(Arc::new(AiTaskOperation::new(
+            op_id,
+            *prompt,
+            req_fields,
+            gateway.clone(),
+        )))?;
+    }
+    Ok(())
 }
 
 /// Built-in `documents.extract@1.0.0` operation using the offline fixture extractor.

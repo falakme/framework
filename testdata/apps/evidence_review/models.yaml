@@ -1,0 +1,30 @@
+models_version: 1
+providers:
+  fixture:
+    kind: fixture
+    region: local
+bindings:
+  evidence_extractor:
+    capability: extract
+    provider: fixture
+    model: fixture-ext-1
+    region: local
+    max_output_tokens: 1024
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential, restricted]
+    prompt_revision: v1
+  recommendation_writer:
+    capability: generate
+    provider: fixture
+    model: fixture-gen-1
+    region: local
+    max_output_tokens: 1024
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential, restricted]
+    prompt_revision: v1
+budgets:
+  app_cap_microcents: 50000000
+  run_cap_microcents: 500000
+  max_tokens_per_run: 32000

@@ -138,6 +138,11 @@ async fn setup_with_run(
             ],
             allow_private_endpoint: false,
             prompt_revision: "v1".into(),
+            max_response_bytes: None,
+            timeout_ms: None,
+            max_retries: 0,
+            fallbacks: vec![],
+            allowed_regions: vec![],
         }),
     );
     reg.register(Arc::new(ClassifyOperation::new(gw))).unwrap();

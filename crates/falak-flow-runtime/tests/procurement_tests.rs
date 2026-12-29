@@ -244,6 +244,11 @@ async fn evaluate_bid_parallel_fork_join_and_bidder_isolation() {
                 allowed_classifications: vec![DataClassification::Confidential],
                 allow_private_endpoint: false,
                 prompt_revision: "v1".into(),
+                max_response_bytes: None,
+                timeout_ms: None,
+                max_retries: 0,
+                fallbacks: vec![],
+                allowed_regions: vec![],
             })
             .with_binding(ModelBinding {
                 name: "commercial_evidence".into(),
@@ -258,6 +263,11 @@ async fn evaluate_bid_parallel_fork_join_and_bidder_isolation() {
                 allowed_classifications: vec![DataClassification::Confidential],
                 allow_private_endpoint: false,
                 prompt_revision: "v1".into(),
+                max_response_bytes: None,
+                timeout_ms: None,
+                max_retries: 0,
+                fallbacks: vec![],
+                allowed_regions: vec![],
             }),
     );
     reg.register(Arc::new(ClassifyOperation::new(gw))).unwrap();

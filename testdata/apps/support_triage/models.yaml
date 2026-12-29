@@ -1,0 +1,20 @@
+models_version: 1
+providers:
+  fixture:
+    kind: fixture
+    region: local
+bindings:
+  ticket_labels:
+    capability: classify
+    provider: fixture
+    model: fixture-cls-1
+    region: local
+    max_output_tokens: 256
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential]
+    prompt_revision: v1
+budgets:
+  app_cap_microcents: 10000000
+  run_cap_microcents: 100000
+  max_tokens_per_run: 8000

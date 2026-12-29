@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 falak-contracts.workspace = true
+falak-core.workspace = true
 falak-egress = { path = "../falak-egress", version = "1.1.1" }
 falak-flow.workspace = true
 serde.workspace = true

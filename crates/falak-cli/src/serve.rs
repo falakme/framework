@@ -721,47 +721,60 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         )))
         .map_err(|e| format!("cannot register core.command: {e}"))?;
 
-        let provider: Arc<dyn falak_models::ModelProvider> =
-            if let Ok(endpoint) = std::env::var("FALAK_MODEL_ENDPOINT") {
-                let allow: Vec<String> = std::env::var("FALAK_MODEL_ALLOW_HOSTS")
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                let key = std::env::var("FALAK_MODEL_API_KEY").ok();
-                let _ = endpoint;
-                Arc::new(falak_models::HttpModelProvider::new(&allow, key)?)
-            } else {
-                Arc::new(falak_models::FixtureProvider::new())
-            };
-        let binding = falak_models::ModelBinding {
-            name: "ticket_labels".into(),
-            capability: "classify".into(),
-            provider: if std::env::var("FALAK_MODEL_ENDPOINT").is_ok() {
-                "http".into()
-            } else {
-                "fixture".into()
-            },
-            model: std::env::var("FALAK_MODEL_NAME").unwrap_or_else(|_| "fixture-cls-1".into()),
-            endpoint: std::env::var("FALAK_MODEL_ENDPOINT").ok(),
-            region: "local".into(),
-            max_output_tokens: 256,
-            input_price_microcents_per_1k: 1_000,
-            output_price_microcents_per_1k: 2_000,
-            allowed_classifications: vec![
-                falak_flow::DataClassification::Public,
-                falak_flow::DataClassification::Internal,
-                falak_flow::DataClassification::Confidential,
-            ],
-            allow_private_endpoint: false,
-            prompt_revision: "v1".into(),
-        };
-        let gateway = Arc::new(falak_models::ModelGateway::new(provider).with_binding(binding));
-        reg.register(Arc::new(falak_flow_runtime::ClassifyOperation::new(
-            gateway,
-        )))
-        .map_err(|e| format!("cannot register ai.classify: {e}"))?;
+        // Load declarative model configuration (never hardcode app bindings or
+        // silently substitute a fixture provider for a missing production provider).
+        let models_path = std::env::var("FALAK_MODELS_CONFIG")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| dir.join("models.yaml"));
+        let mut gateway_builder = falak_models::ModelGateway::multi_provider();
+        if models_path.is_file() {
+            let cfg = falak_models::ModelsConfig::load_file(&models_path)
+                .map_err(|e| format!("invalid models config `{}`: {e}", models_path.display()))?;
+            for (name, pcfg) in &cfg.providers {
+                let provider: Arc<dyn falak_models::ModelProvider> = match pcfg.kind {
+                    falak_models::ProviderKind::Fixture => {
+                        Arc::new(falak_models::FixtureProvider::new())
+                    }
+                    falak_models::ProviderKind::OpenaiCompatible
+                    | falak_models::ProviderKind::LocalHttp => {
+                        let api_key = pcfg
+                            .api_key_env
+                            .as_deref()
+                            .and_then(|var| std::env::var(var).ok());
+                        let mut http =
+                            falak_models::HttpModelProvider::new(&pcfg.allow_hosts, api_key)?;
+                        if pcfg.allow_private_endpoint
+                            && let Some(ep) = &pcfg.endpoint
+                        {
+                            http =
+                                http.with_private_transport(falak_models::PrivateTransportPolicy {
+                                    allowed_urls: vec![ep.clone()],
+                                });
+                        }
+                        Arc::new(http)
+                    }
+                };
+                gateway_builder = gateway_builder.with_provider(name.clone(), provider);
+            }
+            for binding in cfg.bindings.into_values() {
+                gateway_builder = gateway_builder.with_binding(binding);
+            }
+            let app_cap = cfg.budgets.app_cap_microcents.unwrap_or(10_000_000_000);
+            gateway_builder = gateway_builder
+                .with_budget_policy(cfg.budgets)
+                .with_budget_ledger(Arc::new(falak_flow_runtime::StoreBudgetLedger::new(
+                    first.ir.app.name.clone(),
+                    app_cap,
+                    store.clone(),
+                )));
+        }
+        gateway_builder = gateway_builder.with_call_sink(Arc::new(
+            falak_flow_runtime::StoreModelCallSink::new(store.clone()),
+        ));
+        let gateway = Arc::new(gateway_builder);
+        falak_flow_runtime::register_ai_operations(&mut reg, gateway)
+            .map_err(|e| format!("cannot register AI operations: {e}"))?;
         reg.register(Arc::new(falak_flow_runtime::FixtureExtractOperation::new()))
             .map_err(|e| format!("cannot register documents.extract: {e}"))?;
 

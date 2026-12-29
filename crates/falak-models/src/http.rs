@@ -1,6 +1,7 @@
 //! Egress-checked HTTP model provider (OpenAI-compatible JSON chat completions).
 
 use std::{
+    io::Read,
     net::{IpAddr, ToSocketAddrs},
     time::Duration,
 };
@@ -107,7 +108,8 @@ impl ModelProvider for HttpModelProvider {
         }
 
         let api_key = self.api_key.clone();
-        let timeout_ms = req.timeout_ms.max(1_000);
+        let timeout_ms = binding.timeout_ms.unwrap_or(req.timeout_ms).max(1_000);
+        let max_response_bytes = binding.max_response_bytes.unwrap_or(262_144).max(1_024);
         let max_out = req.max_output_tokens.min(binding.max_output_tokens);
         let model_name = binding.model.clone();
         let in_price = binding.input_price_microcents_per_1k;
@@ -156,9 +158,18 @@ impl ModelProvider for HttpModelProvider {
                         "provider rejected request with HTTP {status}"
                     )));
                 }
-                let raw: JsonValue = resp
-                    .body_mut()
-                    .read_json()
+                let mut bytes = Vec::new();
+                resp.body_mut()
+                    .as_reader()
+                    .take((max_response_bytes as u64).saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| ModelError::InvalidOutput(format!("failed reading body: {e}")))?;
+                if bytes.len() > max_response_bytes {
+                    return Err(ModelError::InvalidOutput(format!(
+                        "model response exceeded max_response_bytes ({max_response_bytes})"
+                    )));
+                }
+                let raw: JsonValue = serde_json::from_slice(&bytes)
                     .map_err(|e| ModelError::InvalidOutput(format!("invalid JSON body: {e}")))?;
 
                 let content_str = raw

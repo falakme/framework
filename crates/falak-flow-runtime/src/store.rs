@@ -7,7 +7,7 @@ use falak_flow::{
     FlowPlan, StepError,
     transition::{RunEvent, RunState, RunStatus, WaitDecision},
 };
-use falak_models::{BudgetLedger, ModelError};
+use falak_models::{BudgetLedger, ModelCallLogEntry, ModelCallSink, ModelError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -551,6 +551,30 @@ impl BudgetLedger for StoreBudgetLedger {
         )
     }
 
+    fn reserve_with_cap(
+        &self,
+        scope: &str,
+        reservation_id: &str,
+        cap_microcents: u64,
+        max_microcents: u64,
+    ) -> Result<(), ModelError> {
+        let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
+        let fut = self.store.reserve_budget(
+            &self.app,
+            scope,
+            reservation_id,
+            cap_microcents,
+            max_microcents,
+            now_ms,
+        );
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut)).map_err(
+            |e| match e {
+                StoreError::BudgetExhausted(m) => ModelError::BudgetExhausted(m),
+                other => ModelError::Temporary(other.to_string()),
+            },
+        )
+    }
+
     fn settle(
         &self,
         scope: &str,
@@ -573,5 +597,51 @@ impl BudgetLedger for StoreBudgetLedger {
                 ModelError::Temporary(format!("budget settlement failed: {e}"))
             },
         )
+    }
+}
+
+/// Durable [`ModelCallSink`] persisting model call provenance to `falak_flow_model_calls`.
+pub struct StoreModelCallSink {
+    store: Arc<dyn FlowStore>,
+}
+
+impl StoreModelCallSink {
+    pub fn new(store: Arc<dyn FlowStore>) -> Self {
+        Self { store }
+    }
+}
+
+impl ModelCallSink for StoreModelCallSink {
+    fn record(&self, entry: ModelCallLogEntry) {
+        let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
+        let rec = ModelCallRecord {
+            call_id: uuid::Uuid::new_v4().to_string(),
+            app: entry.app,
+            tenant: entry.tenant,
+            run_id: entry.run_id,
+            step_id: entry.step_id,
+            binding: entry.binding,
+            provider: entry.provider,
+            model: entry.model,
+            prompt_revision: entry.prompt_revision,
+            input_tokens: entry.input_tokens,
+            output_tokens: entry.output_tokens,
+            cost_microcents: entry.cost_microcents,
+            status: entry.status,
+            request_digest: entry.request_digest,
+            response_json: entry.response_json,
+            created_at_ms: now_ms,
+        };
+        let store = self.store.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(e) = store.record_model_call(&rec).await {
+                    eprintln!(
+                        "falak-flow-runtime: failed recording model call `{}`: {e}",
+                        rec.call_id
+                    );
+                }
+            });
+        }
     }
 }
