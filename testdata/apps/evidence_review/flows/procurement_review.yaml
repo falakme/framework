@@ -1,0 +1,90 @@
+flow_version: 1
+name: procurement_review
+revision: 1
+trigger: { kind: manual, input: procurement_ref }
+start: extract_documents
+steps:
+  extract_documents:
+    uses: documents.extract@1.0.0
+    with: { artifact_id: "$input.artifact_id" }
+    next: split_review
+  split_review:
+    kind: fork
+    branches: [technical_review, commercial_review]
+    join: join_reviews
+  technical_review:
+    uses: ai.classify@1.0.0
+    with: { binding: technical_evidence, content: "$steps.extract_documents.output" }
+    next: join_reviews
+  commercial_review:
+    uses: ai.classify@1.0.0
+    with: { binding: commercial_evidence, content: "$steps.extract_documents.output" }
+    next: join_reviews
+  join_reviews:
+    kind: join
+    branches: [technical_review, commercial_review]
+    next: check_missing_info
+  check_missing_info:
+    uses: ai.extract@1.0.0
+    with: { binding: missing_info_extractor, content: "$steps.extract_documents.output" }
+    next: official_score
+  official_score:
+    uses: scoring.weighted_eval@1.0.0
+    with:
+      bids: "$input.bids"
+      weights_bps: "$input.official_weights_bps"
+      mode: official
+    next: sensitivity_analysis
+  sensitivity_analysis:
+    uses: scoring.weighted_eval@1.0.0
+    with:
+      bids: "$input.bids"
+      weights_bps: "$input.sensitivity_weights_bps"
+      mode: sensitivity
+    next: compare_bidders
+  compare_bidders:
+    uses: ai.compare@1.0.0
+    with:
+      binding: bid_comparator
+      content: "$steps.official_score.output"
+      sensitivity: "$steps.sensitivity_analysis.output"
+    next: generate_recommendation
+  generate_recommendation:
+    uses: ai.generate@1.0.0
+    with:
+      binding: recommendation_writer
+      content: "$steps.compare_bidders.output"
+      evidence_artifact: "$steps.extract_documents.output.artifact_id"
+      evidence_sha256: "$steps.extract_documents.output.document_sha256"
+    next: award_approval
+  award_approval:
+    kind: approval
+    subject: "$steps.official_score.output"
+    role: award_officer
+    timeout_seconds: 172800
+    allow_self_approval: false
+    routes: { approved: record_evaluation, rejected: returned, expired: overdue }
+  record_evaluation:
+    uses: core.command@1.0.0
+    with:
+      command: record_evaluation
+      id: "$input.score_id"
+      weighted_total_bps: "$steps.official_score.output.winner_bps"
+      status: approved
+    next: export_report
+  export_report:
+    uses: storage.put@1.0.0
+    with:
+      artifact_id: "$input.report_artifact_id"
+      filename: evaluation_report.json
+      media_type: application/json
+      content:
+        official: "$steps.official_score.output"
+        sensitivity: "$steps.sensitivity_analysis.output"
+        evidence_artifact: "$steps.extract_documents.output.artifact_id"
+        evidence_sha256: "$steps.extract_documents.output.document_sha256"
+        recommendation: "$steps.generate_recommendation.output"
+    next: done
+  returned: { kind: end, outcome: revision_requested }
+  overdue: { kind: end, outcome: escalation_required }
+  done: { kind: end, outcome: evaluation_exported }

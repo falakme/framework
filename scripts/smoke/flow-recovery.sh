@@ -81,6 +81,14 @@ RUN_ID="$(curl -fsS -X POST "$BASE/flow/v1/plans/triage/runs" \
   -d "{\"input\":{\"id\":\"$TICKET_ID\",\"revision\":1,\"title\":\"Invoice PDF fails to export\",\"body\":\"Spinner hangs\"},\"revision\":1}" \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["run_id"])')"
 
+# Duplicate trigger with identical idempotency-key must return the exact same run_id
+DUP_RUN_JSON="$(curl -fsS -X POST "$BASE/flow/v1/plans/triage/runs" \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -H 'idempotency-key: flow-001' \
+  -d "{\"input\":{\"id\":\"$TICKET_ID\",\"revision\":1,\"title\":\"Invoice PDF fails to export\",\"body\":\"Spinner hangs\"},\"revision\":1}")"
+echo "$DUP_RUN_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['run_id'] == '$RUN_ID' and d['duplicate'] is True, d"
+
 # Wait until the pending approval task appears
 TASK_JSON=""
 for _ in $(seq 1 40); do
@@ -145,4 +153,24 @@ assert row["category"] == "billing", row
 assert row["status"] == "categorized", row
 assert row["version"] == 2, row
 print("flow-recovery smoke test passed:", row["id"], row["category"], row["status"], "v" + str(row["version"]))
+'
+
+# Verify offline historical replay reproduces the exact run with zero business mutations
+REPLAY_JSON="$("$BIN" flow replay "$RUN_ID" "$work/app" --offline --json)"
+echo "$REPLAY_JSON" | python3 -c '
+import sys, json
+r = json.load(sys.stdin)
+assert r["consistent"] is True, r
+assert r["original_status"] == "succeeded", r
+assert r["replayed_status"] == "succeeded", r
+print("offline replay verified:", r["run_id"], r["original_outcome"])
+'
+
+# Confirm ticket version is still 2 after offline replay (zero business writes)
+TICKET_AFTER="$(curl -fsS "$BASE/v1/ticket/$TICKET_ID" -H "authorization: Bearer $TOKEN")"
+echo "$TICKET_AFTER" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+row = d.get("data", d)
+assert row["version"] == 2, row
 '

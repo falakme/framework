@@ -1,0 +1,61 @@
+flow_version: 1
+name: support_automation
+revision: 1
+trigger: { kind: manual, input: ticket_ref }
+start: validate_ticket
+steps:
+  validate_ticket:
+    kind: transform
+    map:
+      id: "$input.id"
+      title: "$input.title"
+      body: "$input.body"
+      revision: "$input.revision"
+    set_vars:
+      ticket_id: "$input.id"
+    next: classify
+  classify:
+    uses: ai.classify@1.0.0
+    with: { binding: ticket_labels, ticket: "$steps.validate_ticket.output" }
+    next: determine_priority
+  determine_priority:
+    kind: transform
+    map:
+      category: "$steps.classify.output.category"
+      confidence_bps: "$steps.classify.output.confidence_bps"
+      priority: high
+    next: route_team
+  route_team:
+    uses: ai.route@1.0.0
+    with: { binding: ticket_router, ticket: "$steps.validate_ticket.output", category: "$steps.classify.output.category" }
+    next: approval_needed
+  approval_needed:
+    kind: switch
+    value: "$steps.classify.output.category"
+    cases:
+      - { op: equals, equals: billing, next: supervisor_gate }
+    default: draft_response
+  supervisor_gate:
+    kind: approval
+    subject: "$steps.classify.output"
+    role: supervisor
+    timeout_seconds: 86400
+    allow_self_approval: false
+    routes: { approved: draft_response, rejected: revision_requested, expired: escalated }
+  draft_response:
+    uses: ai.generate@1.0.0
+    with: { binding: response_drafter, ticket: "$steps.validate_ticket.output", category: "$steps.classify.output.category" }
+    next: record_triage
+  record_triage:
+    uses: core.command@1.0.0
+    with:
+      command: update_triage
+      id: "$input.id"
+      category: "$steps.classify.output.category"
+      priority: "$steps.determine_priority.output.priority"
+      assigned_team: "$steps.route_team.output.category"
+      proposed_response: "$steps.draft_response.output.category"
+    next: done
+  revision_requested: { kind: end, outcome: revision_requested }
+  escalated: { kind: end, outcome: escalation_required }
+  done: { kind: end, outcome: triaged }

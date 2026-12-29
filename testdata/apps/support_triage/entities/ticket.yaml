@@ -5,9 +5,12 @@ fields:
   title: { type: text, required: true, max_length: 200 }
   body: { type: text, required: true, max_length: 10000 }
   category: { type: text, max_length: 100 }
+  priority: { type: text, max_length: 32 }
+  assigned_team: { type: text, max_length: 64 }
+  proposed_response: { type: text, max_length: 4000 }
   status: { type: text, required: true, max_length: 50, default: open }
   owner_id: { type: uuid, required: true, indexed: true }
 admin:
   label: Tickets
-  list_columns: [title, category, status]
+  list_columns: [title, category, priority, assigned_team, status]
   search_fields: [title]

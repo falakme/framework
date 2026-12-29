@@ -18,8 +18,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | done |
 | 9 | Complete CLI & updated generated clients (§11) | done |
 | 10 | Complete Studio automation interface & white-label branding (§10) | done |
-| 11 | Complete both reference apps & security governance suite (§12, §14) | in progress |
-| 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | pending |
+| 11 | Complete both reference apps & security governance suite (§12, §14) | done |
+| 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | in progress |
 
 ## Detailed Requirements Checklist
 
@@ -111,8 +111,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Updated OpenAPI and TypeScript client generators
 
 ### §12 Security, isolation & governance
-- [ ] Tenant isolation, app isolation, RBAC, row/entity policies, op permissions, approval role/revision/digest binding, separation of duties, redaction, retention pruning, egress checks
-- [ ] `security_tests.rs` passing
+- [x] Tenant isolation, app isolation, RBAC, row/entity policies, op permissions, approval role/revision/digest binding, separation of duties, redaction, retention pruning, egress checks
+- [x] `security_tests.rs` passing (including auth-before-JSON-deserialization fix on `/flow/v1/*`)
 
 ### §13 Performance & lightweight architecture
 - [ ] Release benchmarks (`bench_flow.rs`) recorded on real hardware
@@ -120,8 +120,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [ ] Plan cache in Flow stores; zero unnecessary cloning/blocking in hot paths
 
 ### §14 Reference applications
-- [ ] Application A: `support_triage` (9-step workflow + `models.yaml` + restart/dup/conflict/replay smoke)
-- [ ] Application B: `evidence_review` (13-step workflow + `models.yaml` + `connectors.yaml` + real doc fixtures + `scoring.weighted_eval@1.0.0` + sensitivity analysis + report export)
+- [x] Application A: `support_triage` (9-step `support_automation.yaml` + `models.yaml` + restart/dup/conflict/replay smoke)
+- [x] Application B: `evidence_review` (13-step `procurement_review.yaml` + `models.yaml` + `connectors.yaml` + real doc fixtures + `scoring.weighted_eval@1.0.0` + sensitivity analysis + report export)
 
 ### §15 Verification & CI
 - [ ] `fmt --check`, `clippy` (all feature combos), `cargo deny check`, `cargo test --workspace --locked`, feature matrix, `wasm32`, `examples/notebook`, smoke scripts, `publish.py --dry-run`

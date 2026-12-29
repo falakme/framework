@@ -226,14 +226,29 @@ fn default_revision() -> u64 {
     1
 }
 
+#[allow(clippy::result_large_err)]
+fn parse_json_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(|e| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_json",
+            &format!("Invalid request body: {e}"),
+        )
+    })
+}
+
 async fn start_run(
     State(state): State<FlowApiState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<StartRunBody>,
+    body: Bytes,
 ) -> Response {
     let principal = match require_auth(&state, &headers) {
         Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: StartRunBody = match parse_json_body(&body) {
+        Ok(b) => b,
         Err(r) => return r,
     };
     let delivery_key = headers
@@ -410,10 +425,14 @@ async fn submit_decision(
     State(state): State<FlowApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<DecisionRequest>,
+    body: Bytes,
 ) -> Response {
     let principal = match require_auth(&state, &headers) {
         Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: DecisionRequest = match parse_json_body(&body) {
+        Ok(b) => b,
         Err(r) => return r,
     };
     match state
@@ -447,10 +466,14 @@ async fn resolve_effect(
     State(state): State<FlowApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<ResolveEffectBody>,
+    body: Bytes,
 ) -> Response {
     let principal = match require_auth(&state, &headers) {
         Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: ResolveEffectBody = match parse_json_body(&body) {
+        Ok(b) => b,
         Err(r) => return r,
     };
     match state
@@ -787,10 +810,14 @@ async fn retry_step(
     State(state): State<FlowApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<RetryStepBody>,
+    body: Bytes,
 ) -> Response {
     let principal = match require_auth(&state, &headers) {
         Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: RetryStepBody = match parse_json_body(&body) {
+        Ok(b) => b,
         Err(r) => return r,
     };
     match state
@@ -825,10 +852,14 @@ async fn deliver_signal(
     State(state): State<FlowApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<SignalBody>,
+    body: Bytes,
 ) -> Response {
     let principal = match require_auth(&state, &headers) {
         Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: SignalBody = match parse_json_body(&body) {
+        Ok(b) => b,
         Err(r) => return r,
     };
     match state

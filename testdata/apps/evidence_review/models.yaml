@@ -4,10 +4,40 @@ providers:
     kind: fixture
     region: local
 bindings:
-  evidence_extractor:
+  technical_evidence:
+    capability: classify
+    provider: fixture
+    model: fixture-tech-1
+    region: local
+    max_output_tokens: 512
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential, restricted]
+    prompt_revision: v1
+  commercial_evidence:
+    capability: classify
+    provider: fixture
+    model: fixture-comm-1
+    region: local
+    max_output_tokens: 512
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential, restricted]
+    prompt_revision: v1
+  missing_info_extractor:
     capability: extract
     provider: fixture
     model: fixture-ext-1
+    region: local
+    max_output_tokens: 1024
+    input_price_microcents_per_1k: 1000
+    output_price_microcents_per_1k: 2000
+    allowed_classifications: [public, internal, confidential, restricted]
+    prompt_revision: v1
+  bid_comparator:
+    capability: compare
+    provider: fixture
+    model: fixture-cmp-1
     region: local
     max_output_tokens: 1024
     input_price_microcents_per_1k: 1000

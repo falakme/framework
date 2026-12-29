@@ -1,0 +1,7 @@
+connectors_version: 1
+connectors:
+  archive_store:
+    kind: storage
+    timeout_ms: 10000
+    max_retries: 1
+    rate_limit_per_minute: 120

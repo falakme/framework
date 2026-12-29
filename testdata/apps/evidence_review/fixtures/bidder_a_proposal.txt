@@ -1,0 +1,11 @@
+Bidder A Technical Proposal — Case RFP-2026-01
+Page 1: Architecture and Delivery Plan
+- Single-tenant deployment with PostgreSQL 16 and automated backups.
+- SOC 2 Type II certified hosting with encryption at rest and in transit.
+- Implementation timeline: 12 weeks from award.
+- Warranty and SLA: 99.9% uptime, 2-hour severity-1 response.
+
+Page 2: Compliance Matrix
+- Data residency: EU and GCC regions supported.
+- Audit trail: Immutable hash-chained operational logs.
+- Reference customers: 3 public-sector deployments completed in 2025.
