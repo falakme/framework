@@ -16,8 +16,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 6 | Real document intelligence pipeline (§6) | done |
 | 7 | Full Falak Office Compute integration (§7) | done |
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | done |
-| 9 | Complete CLI & updated generated clients (§11) | in progress |
-| 10 | Complete Studio automation interface & white-label branding (§10) | pending |
+| 9 | Complete CLI & updated generated clients (§11) | done |
+| 10 | Complete Studio automation interface & white-label branding (§10) | in progress |
 | 11 | Complete both reference apps & security governance suite (§12, §14) | pending |
 | 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | pending |
 
@@ -104,11 +104,11 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [ ] Complete authenticated/CSRF/audited Studio proxies and CSP-safe UI
 
 ### §11 CLI & generated clients
-- [ ] `falak flow init|list|check|catalog|graph|simulate|run|inspect|logs|cancel|retry|replay|test`
-- [ ] `falak model list|test|usage`
-- [ ] `falak connector list|test`
-- [ ] `falak module init|list|check`
-- [ ] Updated OpenAPI and TypeScript client generators
+- [x] `falak flow init|list|check|catalog|graph|simulate|run|inspect|logs|cancel|retry|replay|test`
+- [x] `falak model list|test|usage`
+- [x] `falak connector list|test`
+- [x] `falak module init|list|check`
+- [x] Updated OpenAPI and TypeScript client generators
 
 ### §12 Security, isolation & governance
 - [ ] Tenant isolation, app isolation, RBAC, row/entity policies, op permissions, approval role/revision/digest binding, separation of duties, redaction, retention pruning, egress checks

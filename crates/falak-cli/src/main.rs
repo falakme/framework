@@ -58,6 +58,9 @@ COMMANDS:
                                  Ask for time-limited emergency access (raises an alert)
     breakglass approve|claim|list --office <url> --email <e> --password-env <VAR> [--id <id>]
                                  A second person approves (required for tier 3); the requester claims the token
+    flow init <name> [dir]       Scaffold a new flows/<name>.yaml
+    flow list [dir] [--json]     List workflows declared in flows/
+    flow check [dir] [--json]    Validate workflows against Core IR and operation catalog
     flow catalog [--json]        (preview, --features flow) List registered Flow operations
     flow graph <name> [dir] [--format mermaid]
                                  Render a Flow plan as a Mermaid diagram
@@ -69,8 +72,27 @@ COMMANDS:
                                  Trigger a flow run on a running Flow server
     flow inspect <run_id> [--url <url>] [--token <tok>] [--json]
                                  Inspect a run on a running Flow server
+    flow logs <run_id> [--url <url>] [--token <tok>] [--json]
+                                 Print the ordered event timeline for a run
+    flow cancel <run_id> [--reason <text>] [--url <url>] [--token <tok>]
+                                 Cancel an active run
+    flow retry <run_id> --step <id> [--url <url>] [--token <tok>]
+                                 Retry a failed or uncertain step
     flow replay <run_id> [dir] --offline [--database-url <url>] [--tenant <id>] [--json]
                                  Replay a recorded historical run offline (zero network/writes)
+    flow test [dir] [--json]     Validate and simulate all workflows in flows/
+    model list [dir] [--json]    List providers and bindings from models.yaml
+    model test [dir] [--binding <name>] [--json]
+                                 Validate models.yaml and probe fixture bindings
+    model usage [dir] [--database-url <url>] [--json]
+                                 Show recorded model token usage and microcent costs
+    connector list [dir] [--json]
+                                 List connectors declared in connectors.yaml (secrets redacted)
+    connector test [dir] [--connector <name>] [--json]
+                                 Validate connector configuration and egress rules
+    module init <name> [dir]     Scaffold a reusable modules/<name>.yaml manifest
+    module list [dir] [--json]   List modules declared in modules/
+    module check [dir] [--json]  Validate module manifests in modules/
     doctor [dir] [--port <n>]    Check this machine and the app
 
 OPTIONS:
@@ -294,7 +316,64 @@ fn run(
         | Command::BreakGlassApprove
         | Command::BreakGlassClaim
         | Command::BreakGlassList => ops_cmd::breakglass(command, &extra),
+        Command::FlowInit => {
+            let flow_name = extra
+                .flow_name
+                .as_deref()
+                .ok_or("`flow init` needs a flow name")?;
+            flow::cmd_init(dir, flow_name)
+        }
+        Command::FlowList => flow::cmd_list(dir, extra.json),
+        Command::FlowCheck => flow::cmd_check(dir, extra.json),
         Command::FlowCatalog => flow::cmd_catalog(extra.json),
+        Command::FlowLogs => {
+            let run_id = extra
+                .run_id
+                .as_deref()
+                .ok_or("`flow logs` needs a run id")?;
+            let url = extra.url.as_deref().unwrap_or("http://127.0.0.1:8787");
+            flow::cmd_logs(run_id, url, extra.token.as_deref(), extra.json)
+        }
+        Command::FlowCancel => {
+            let run_id = extra
+                .run_id
+                .as_deref()
+                .ok_or("`flow cancel` needs a run id")?;
+            let url = extra.url.as_deref().unwrap_or("http://127.0.0.1:8787");
+            let reason = extra.reason.as_deref().unwrap_or("cancelled via CLI");
+            flow::cmd_cancel(run_id, reason, url, extra.token.as_deref())
+        }
+        Command::FlowRetry => {
+            let run_id = extra
+                .run_id
+                .as_deref()
+                .ok_or("`flow retry` needs a run id")?;
+            let step_id = extra
+                .step
+                .as_deref()
+                .ok_or("`flow retry` needs `--step <id>`")?;
+            let url = extra.url.as_deref().unwrap_or("http://127.0.0.1:8787");
+            flow::cmd_retry(run_id, step_id, url, extra.token.as_deref())
+        }
+        Command::FlowTest => flow::cmd_test(dir, extra.json),
+        Command::ModelList => flow::cmd_model_list(dir, extra.json),
+        Command::ModelTest => flow::cmd_model_test(dir, extra.binding.as_deref(), extra.json),
+        Command::ModelUsage => {
+            flow::cmd_model_usage(dir, extra.database_url.as_deref(), extra.json)
+        }
+        Command::ConnectorList => flow::cmd_connector_list(dir, extra.json),
+        Command::ConnectorTest => {
+            flow::cmd_connector_test(dir, extra.connector.as_deref(), extra.json)
+        }
+        Command::ModuleInit => {
+            let mod_name = extra
+                .flow_name
+                .as_deref()
+                .ok_or("`module init` needs a module name")?;
+            flow::cmd_module_init(dir, mod_name)
+        }
+        Command::ModuleList => flow::cmd_module_list(dir, extra.json),
+        Command::ModuleCheck => flow::cmd_module_check(dir, extra.json),
         Command::FlowGraph => {
             let flow_name = extra
                 .flow_name

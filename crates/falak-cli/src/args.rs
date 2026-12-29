@@ -26,12 +26,27 @@ pub enum Command {
     BreakGlassApprove,
     BreakGlassClaim,
     BreakGlassList,
+    FlowInit,
+    FlowList,
+    FlowCheck,
     FlowCatalog,
     FlowGraph,
     FlowSimulate,
     FlowRun,
     FlowInspect,
+    FlowLogs,
+    FlowCancel,
+    FlowRetry,
     FlowReplay,
+    FlowTest,
+    ModelList,
+    ModelTest,
+    ModelUsage,
+    ConnectorList,
+    ConnectorTest,
+    ModuleInit,
+    ModuleList,
+    ModuleCheck,
     Doctor,
     Help,
     Version,
@@ -87,6 +102,9 @@ pub struct Extra {
     pub max_steps: Option<usize>,
     pub fixtures: Option<PathBuf>,
     pub clock_step_ms: Option<i64>,
+    pub step: Option<String>,
+    pub binding: Option<String>,
+    pub connector: Option<String>,
 }
 
 pub const DEFAULT_PORT: u16 = 8787;
@@ -142,18 +160,42 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
         },
         Some("flow") => match it.next().map(String::as_str) {
+            Some("init") => Command::FlowInit,
+            Some("list") => Command::FlowList,
+            Some("check") => Command::FlowCheck,
             Some("catalog") => Command::FlowCatalog,
             Some("graph") => Command::FlowGraph,
             Some("simulate") => Command::FlowSimulate,
             Some("run") => Command::FlowRun,
             Some("inspect") => Command::FlowInspect,
+            Some("logs") => Command::FlowLogs,
+            Some("cancel") => Command::FlowCancel,
+            Some("retry") => Command::FlowRetry,
             Some("replay") => Command::FlowReplay,
+            Some("test") => Command::FlowTest,
             _ => {
                 return Err(
-                    "`flow` needs a subcommand: catalog, graph, simulate, run, inspect or replay"
+                    "`flow` needs a subcommand: init, list, check, catalog, graph, simulate, run, inspect, logs, cancel, retry, replay or test"
                         .into(),
                 );
             }
+        },
+        Some("model") => match it.next().map(String::as_str) {
+            Some("list") => Command::ModelList,
+            Some("test") => Command::ModelTest,
+            Some("usage") => Command::ModelUsage,
+            _ => return Err("`model` needs a subcommand: list, test or usage".into()),
+        },
+        Some("connector") => match it.next().map(String::as_str) {
+            Some("list") => Command::ConnectorList,
+            Some("test") => Command::ConnectorTest,
+            _ => return Err("`connector` needs a subcommand: list or test".into()),
+        },
+        Some("module") => match it.next().map(String::as_str) {
+            Some("init") => Command::ModuleInit,
+            Some("list") => Command::ModuleList,
+            Some("check") => Command::ModuleCheck,
+            _ => return Err("`module` needs a subcommand: init, list or check".into()),
         },
         Some("doctor") => Command::Doctor,
         Some(other) => return Err(format!("unknown command `{other}`")),
@@ -300,17 +342,37 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                         format!("`{v}` is not a valid non-negative millisecond step")
                     })?);
             }
+            "--step" => {
+                args.extra.step = Some(it.next().ok_or("`--step` needs a value")?.clone());
+            }
+            "--binding" => {
+                args.extra.binding = Some(it.next().ok_or("`--binding` needs a value")?.clone());
+            }
+            "--connector" => {
+                args.extra.connector =
+                    Some(it.next().ok_or("`--connector` needs a value")?.clone());
+            }
             "-h" | "--help" => args.command = Command::Help,
             flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
             path => {
                 if matches!(
                     args.command,
-                    Command::FlowGraph | Command::FlowSimulate | Command::FlowRun
+                    Command::FlowInit
+                        | Command::FlowGraph
+                        | Command::FlowSimulate
+                        | Command::FlowRun
+                        | Command::ModuleInit
                 ) && args.extra.flow_name.is_none()
                 {
                     args.extra.flow_name = Some(path.to_string());
-                } else if matches!(args.command, Command::FlowInspect | Command::FlowReplay)
-                    && args.extra.run_id.is_none()
+                } else if matches!(
+                    args.command,
+                    Command::FlowInspect
+                        | Command::FlowLogs
+                        | Command::FlowCancel
+                        | Command::FlowRetry
+                        | Command::FlowReplay
+                ) && args.extra.run_id.is_none()
                 {
                     args.extra.run_id = Some(path.to_string());
                 } else if dir_set {
@@ -409,6 +471,46 @@ mod tests {
         assert!(p("flow").is_err());
         assert!(p("flow nope").is_err());
         assert!(p("flow graph triage dir extra").is_err());
+
+        assert_eq!(
+            p("flow init my_flow app").unwrap().command,
+            Command::FlowInit
+        );
+        assert_eq!(
+            p("flow list app --json").unwrap().command,
+            Command::FlowList
+        );
+        assert_eq!(p("flow check app").unwrap().command, Command::FlowCheck);
+        assert_eq!(p("flow logs r1").unwrap().command, Command::FlowLogs);
+        assert_eq!(
+            p("flow cancel r1 --reason stop").unwrap().command,
+            Command::FlowCancel
+        );
+        assert_eq!(
+            p("flow retry r1 --step s1").unwrap().command,
+            Command::FlowRetry
+        );
+        assert_eq!(p("flow test app").unwrap().command, Command::FlowTest);
+        assert_eq!(p("model list app").unwrap().command, Command::ModelList);
+        assert_eq!(
+            p("model test app --binding x").unwrap().command,
+            Command::ModelTest
+        );
+        assert_eq!(p("model usage app").unwrap().command, Command::ModelUsage);
+        assert_eq!(
+            p("connector list app").unwrap().command,
+            Command::ConnectorList
+        );
+        assert_eq!(
+            p("connector test app --connector c1").unwrap().command,
+            Command::ConnectorTest
+        );
+        assert_eq!(
+            p("module init billing app").unwrap().command,
+            Command::ModuleInit
+        );
+        assert_eq!(p("module list app").unwrap().command, Command::ModuleList);
+        assert_eq!(p("module check app").unwrap().command, Command::ModuleCheck);
     }
 
     #[test]

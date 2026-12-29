@@ -183,6 +183,43 @@ export class FlowClient {
       evidence,
     });
   }
+
+  listPlans(): Promise<{ plans: Array<Record<string, unknown>> }> {
+    return this.request("GET", "/flow/v1/plans");
+  }
+
+  listCatalog(): Promise<{ operations: Array<Record<string, unknown>> }> {
+    return this.request("GET", "/flow/v1/catalog");
+  }
+
+  listConnectors(): Promise<{ connectors: Array<Record<string, unknown>> }> {
+    return this.request("GET", "/flow/v1/connectors");
+  }
+
+  getModelUsage(limit = 100): Promise<Record<string, unknown>> {
+    return this.request("GET", `/flow/v1/models/usage?limit=${limit}`);
+  }
+
+  listAuditEvents(limit = 100): Promise<{ events: Array<Record<string, unknown>> }> {
+    return this.request("GET", `/flow/v1/audit?limit=${limit}`);
+  }
+
+  retryStep(runId: string, stepId: string): Promise<{ run_id: string; status: RunStatus }> {
+    return this.request("POST", `/flow/v1/runs/${encodeURIComponent(runId)}/retry`, {
+      step_id: stepId,
+    });
+  }
+
+  deliverSignal(
+    runId: string,
+    signal: string,
+    payload: Record<string, unknown> = {}
+  ): Promise<{ run_id: string; status: RunStatus }> {
+    return this.request("POST", `/flow/v1/runs/${encodeURIComponent(runId)}/signals`, {
+      signal,
+      payload,
+    });
+  }
 }
 "#,
     );

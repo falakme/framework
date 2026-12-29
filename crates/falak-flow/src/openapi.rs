@@ -139,6 +139,50 @@ pub fn generate_openapi(app_name: &str, plans: &[FlowPlan]) -> JsonValue {
                     "responses": { "200": { "description": "Effect reconciled" } }
                 }
             },
+            "/flow/v1/plans": {
+                "get": {
+                    "summary": "List deployed workflow revisions and Mermaid graphs",
+                    "responses": { "200": { "description": "Deployed workflow plans" } }
+                }
+            },
+            "/flow/v1/catalog": {
+                "get": {
+                    "summary": "List registered operation descriptors",
+                    "responses": { "200": { "description": "Operation catalog" } }
+                }
+            },
+            "/flow/v1/connectors": {
+                "get": {
+                    "summary": "List configured connectors (secrets redacted)",
+                    "responses": { "200": { "description": "Connector summaries" } }
+                }
+            },
+            "/flow/v1/models/usage": {
+                "get": {
+                    "summary": "List aggregated model token usage and microcent costs",
+                    "responses": { "200": { "description": "Model usage summary and call log" } }
+                }
+            },
+            "/flow/v1/audit": {
+                "get": {
+                    "summary": "List tenant-scoped cross-run audit events",
+                    "responses": { "200": { "description": "Audit event trail" } }
+                }
+            },
+            "/flow/v1/runs/{id}/retry": {
+                "post": {
+                    "summary": "Manually retry a failed or uncertain step",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Step requeued" } }
+                }
+            },
+            "/flow/v1/runs/{id}/signals": {
+                "post": {
+                    "summary": "Deliver an external signal payload to a running workflow",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Signal recorded" } }
+                }
+            },
             "/flow/v1/metrics": {
                 "get": {
                     "summary": "Operational Flow queue and wait metrics",

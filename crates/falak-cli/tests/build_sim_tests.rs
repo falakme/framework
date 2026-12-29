@@ -208,3 +208,82 @@ fn simulate_exit_codes_and_replay_missing_run() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn cli_flow_model_connector_and_module_commands() {
+    let dir = temp_triage_app("cli-full");
+
+    // flow init
+    let init = Command::new(falak_bin())
+        .args(["flow", "init", "smoke_flow", dir.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    assert!(dir.join("flows/smoke_flow.yaml").is_file());
+
+    // flow list --json
+    let list = Command::new(falak_bin())
+        .args(["flow", "list", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let flows: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert!(flows.as_array().unwrap().len() >= 2);
+
+    // flow check --json
+    let check = Command::new(falak_bin())
+        .args(["flow", "check", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+
+    // flow test --json
+    let ftest = Command::new(falak_bin())
+        .args(["flow", "test", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(ftest.status.success());
+
+    // model list & test
+    let mlist = Command::new(falak_bin())
+        .args(["model", "list", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(mlist.status.success());
+    let mtest = Command::new(falak_bin())
+        .args(["model", "test", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(mtest.status.success());
+
+    // connector list
+    let clist = Command::new(falak_bin())
+        .args(["connector", "list", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(clist.status.success());
+
+    // module init, list, check
+    assert!(
+        Command::new(falak_bin())
+            .args(["module", "init", "billing_mod", dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mod_list = Command::new(falak_bin())
+        .args(["module", "list", dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(mod_list.status.success());
+    assert!(String::from_utf8_lossy(&mod_list.stdout).contains("billing_mod"));
+    assert!(
+        Command::new(falak_bin())
+            .args(["module", "check", dir.to_str().unwrap(), "--json"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
