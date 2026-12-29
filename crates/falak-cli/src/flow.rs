@@ -68,6 +68,7 @@ pub fn check_flows(dir: &Path, _ir: &Ir) -> Result<(usize, Vec<Diagnostic>), Str
 /// Validate and stage Flow outputs (`falak-flow.lock` and `.falak/flows/<name>.json`).
 /// Returns `Ok(Some(count))` on success, or `Ok(None)` if diagnostics contained errors.
 #[cfg(feature = "flow")]
+#[allow(dead_code)]
 pub fn write_staged_flows(
     dir: &Path,
     ir: &Ir,
@@ -203,18 +204,24 @@ pub fn cmd_graph(_dir: &Path, _name: &str, _format: &str) -> Result<u8, String> 
 }
 
 #[cfg(feature = "flow")]
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_simulate(
     dir: &Path,
     name: &str,
     input_path: Option<&Path>,
     decision: &str,
+    max_steps: usize,
+    fixtures_path: Option<&Path>,
+    clock_step_ms: i64,
     as_json: bool,
 ) -> Result<u8, String> {
-    use falak_flow::transition::{Event, RunState, TransitionCommand, WaitDecision, apply};
+    use falak_flow::transition::{
+        Event, RunState, RunStatus, TransitionCommand, WaitDecision, apply,
+    };
 
-    if !matches!(decision, "approved" | "rejected" | "expired") {
+    if !matches!(decision, "approved" | "rejected" | "expired" | "wait") {
         return Err(format!(
-            "invalid `--decision` `{decision}` (expected approved, rejected or expired)"
+            "invalid `--decision` `{decision}` (expected approved, rejected, expired or wait)"
         ));
     }
 
@@ -233,6 +240,35 @@ pub fn cmd_simulate(
         .find(|p| p.name == name)
         .ok_or_else(|| format!("flow `{name}` not found in `{}`", dir.display()))?;
 
+    // Validate all operation dependencies against the known catalog before simulating.
+    let catalog = falak_flow::OperationCatalog::with_builtins();
+    let unresolved_dependencies: Vec<String> = plan
+        .operations
+        .keys()
+        .filter(|id| catalog.get(id).is_none())
+        .cloned()
+        .collect();
+    if !unresolved_dependencies.is_empty() {
+        let msg = format!(
+            "unresolved operation dependencies: {}",
+            unresolved_dependencies.join(", ")
+        );
+        if as_json {
+            let out = serde_json::json!({
+                "flow": plan.name,
+                "revision": plan.revision,
+                "plan_hash": plan.content_hash,
+                "status": "missing_dependency",
+                "unresolved_dependencies": unresolved_dependencies,
+                "exit_code": 3,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        } else {
+            eprintln!("error: {msg}");
+        }
+        return Ok(3);
+    }
+
     let input: serde_json::Value = match input_path {
         Some(p) => {
             let text = fs::read_to_string(p)
@@ -242,6 +278,15 @@ pub fn cmd_simulate(
         }
         None => serde_json::json!({ "id": "sim-input", "revision": 1 }),
     };
+    let fixtures: serde_json::Map<String, serde_json::Value> = match fixtures_path {
+        Some(p) => {
+            let text = fs::read_to_string(p)
+                .map_err(|e| format!("cannot read fixtures `{}`: {e}", p.display()))?;
+            serde_json::from_str(&text)
+                .map_err(|e| format!("invalid JSON fixtures in `{}`: {e}", p.display()))?
+        }
+        None => serde_json::Map::new(),
+    };
     let input_revision = input
         .get("revision")
         .and_then(serde_json::Value::as_u64)
@@ -250,9 +295,10 @@ pub fn cmd_simulate(
     let mut now_ms: i64 = 1_000_000;
     let mut state = RunState::new(plan, "sim-001", input, input_revision);
     let mut pending = apply(plan, &mut state, Event::Start, now_ms).map_err(|e| e.to_string())?;
+    let mut steps_executed = 0_usize;
+    let mut hit_step_limit = false;
 
-    for _ in 0..100 {
-        // Claim any ready action steps deterministically.
+    for iter in 0..max_steps {
         let ready: Vec<String> = state
             .steps
             .iter()
@@ -261,7 +307,7 @@ pub fn cmd_simulate(
             .collect();
         if !ready.is_empty() {
             for step_id in ready {
-                now_ms += 100;
+                now_ms = now_ms.saturating_add(clock_step_ms);
                 let cmds = apply(
                     plan,
                     &mut state,
@@ -281,6 +327,7 @@ pub fn cmd_simulate(
             break;
         }
         let batch = std::mem::take(&mut pending);
+        let mut parked_wait = false;
         for cmd in batch {
             match cmd {
                 TransitionCommand::DispatchAction {
@@ -290,8 +337,13 @@ pub fn cmd_simulate(
                     fencing_token,
                     ..
                 } => {
-                    now_ms += 250;
-                    let output = fixture_output(&uses, &input, input_revision);
+                    steps_executed += 1;
+                    now_ms = now_ms.saturating_add(clock_step_ms);
+                    let output = fixtures
+                        .get(&step_id)
+                        .or_else(|| fixtures.get(&uses))
+                        .cloned()
+                        .unwrap_or_else(|| fixture_output(&uses, &input, input_revision));
                     let next = apply(
                         plan,
                         &mut state,
@@ -311,9 +363,13 @@ pub fn cmd_simulate(
                     deadline_ms,
                     ..
                 } => {
+                    if decision == "wait" {
+                        parked_wait = true;
+                        continue;
+                    }
                     let next = match decision {
                         "approved" => {
-                            now_ms += 500;
+                            now_ms = now_ms.saturating_add(clock_step_ms);
                             apply(
                                 plan,
                                 &mut state,
@@ -328,7 +384,7 @@ pub fn cmd_simulate(
                             )
                         }
                         "rejected" => {
-                            now_ms += 500;
+                            now_ms = now_ms.saturating_add(clock_step_ms);
                             apply(
                                 plan,
                                 &mut state,
@@ -354,10 +410,46 @@ pub fn cmd_simulate(
                 | TransitionCommand::NeedsReconciliation { .. } => {}
             }
         }
+        if parked_wait && pending.is_empty() {
+            break;
+        }
+        if iter + 1 == max_steps
+            && (!pending.is_empty()
+                || state
+                    .steps
+                    .values()
+                    .any(|s| s.status == falak_flow::transition::StepStatus::Ready))
+        {
+            hit_step_limit = true;
+        }
     }
 
+    let exit_code: u8 = if hit_step_limit {
+        4
+    } else {
+        match state.status {
+            RunStatus::Succeeded => 0,
+            RunStatus::Waiting => 2,
+            RunStatus::Failed | RunStatus::NeedsAttention | RunStatus::Cancelled => 3,
+            RunStatus::Queued | RunStatus::Running => 4,
+        }
+    };
+
     if as_json {
-        let json = serde_json::to_string_pretty(&state)
+        let out = serde_json::json!({
+            "flow": plan.name,
+            "revision": plan.revision,
+            "plan_hash": plan.content_hash,
+            "status": state.status,
+            "outcome": state.outcome,
+            "steps_executed": steps_executed,
+            "hit_step_limit": hit_step_limit,
+            "unresolved_dependencies": unresolved_dependencies,
+            "exit_code": exit_code,
+            "trace": state.events,
+            "state": state,
+        });
+        let json = serde_json::to_string_pretty(&out)
             .map_err(|e| format!("cannot serialize simulation state: {e}"))?;
         println!("{json}");
     } else {
@@ -366,10 +458,15 @@ pub fn cmd_simulate(
             plan.name, plan.revision, plan.content_hash
         );
         println!(
-            "status: {:?}  outcome: {}",
+            "status: {:?}  outcome: {}  steps: {}  exit_code: {}",
             state.status,
-            state.outcome.as_deref().unwrap_or("<none>")
+            state.outcome.as_deref().unwrap_or("<none>"),
+            steps_executed,
+            exit_code
         );
+        if hit_step_limit {
+            eprintln!("warning: simulation stopped at --max-steps={max_steps} (incomplete)");
+        }
         for ev in &state.events {
             println!(
                 "  #{:<2} t={} {:<22} step={:<10} {}",
@@ -381,15 +478,19 @@ pub fn cmd_simulate(
             );
         }
     }
-    Ok(0)
+    Ok(exit_code)
 }
 
 #[cfg(not(feature = "flow"))]
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_simulate(
     _dir: &Path,
     _name: &str,
     _input_path: Option<&Path>,
     _decision: &str,
+    _max_steps: usize,
+    _fixtures_path: Option<&Path>,
+    _clock_step_ms: i64,
     _as_json: bool,
 ) -> Result<u8, String> {
     Err(FLOW_DISABLED_MSG.into())
@@ -417,6 +518,7 @@ fn fixture_output(uses: &str, input: &serde_json::Value, revision: u64) -> serde
 }
 
 #[cfg(feature = "flow")]
+#[allow(dead_code)]
 pub fn write_flow_artifacts(
     dir: &Path,
     ir: &Ir,
@@ -450,6 +552,7 @@ pub fn write_flow_artifacts(
 }
 
 #[cfg(not(feature = "flow"))]
+#[allow(dead_code)]
 pub fn write_flow_artifacts(
     _dir: &Path,
     _ir: &Ir,
@@ -583,7 +686,8 @@ pub fn cmd_replay(
     dir: &Path,
     run_id: &str,
     offline: bool,
-    input_path: Option<&Path>,
+    database_url: Option<&str>,
+    tenant: &str,
     as_json: bool,
 ) -> Result<u8, String> {
     if !offline {
@@ -594,16 +698,109 @@ pub fn cmd_replay(
     let Some(compiled) = outcome.compiled else {
         return Ok(1);
     };
-    let (plans, _, diags) = compile_dir(dir, &compiled.ir)?;
-    let (errors, _) = crate::project::print_diagnostics(&diags);
-    if errors > 0 {
-        return Ok(1);
+    let app_name = compiled.ir.app.name;
+    let db_url = match database_url {
+        Some(u) => u.to_string(),
+        None => {
+            let db_path = crate::project::out_dir(dir).join("data.db");
+            if !db_path.is_file() {
+                return Err(format!(
+                    "database `{}` not found (pass `--database-url` to replay from another store)",
+                    db_path.display()
+                ));
+            }
+            format!("sqlite://{}", db_path.display())
+        }
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start async runtime: {e}"))?;
+
+    let report_res = rt.block_on(async {
+        if db_url.starts_with("postgres://") || db_url.starts_with("postgresql://") {
+            #[cfg(feature = "flow-postgres")]
+            {
+                let driver = falak_driver_postgres::PostgresDriver::open(
+                    falak_driver_postgres::PostgresConfig {
+                        url: db_url,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|e| {
+                    falak_flow_runtime::StoreError::Storage(format!(
+                        "cannot open postgres store: {e}"
+                    ))
+                })?;
+                let store = falak_flow_runtime::PostgresFlowStore::new(driver);
+                falak_flow_runtime::replay_historical_run(&store, &app_name, tenant, run_id).await
+            }
+            #[cfg(not(feature = "flow-postgres"))]
+            {
+                Err(falak_flow_runtime::StoreError::Storage(
+                    "PostgreSQL replay requires building `falak-cli` with `--features flow-postgres`"
+                        .into(),
+                ))
+            }
+        } else {
+            let driver =
+                falak_driver_sqlite::SqliteDriver::open(falak_driver_sqlite::SqliteConfig {
+                    url: db_url,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| {
+                    falak_flow_runtime::StoreError::Storage(format!(
+                        "cannot open sqlite store: {e}"
+                    ))
+                })?;
+            let store = falak_flow_runtime::SqliteFlowStore::new(driver);
+            falak_flow_runtime::replay_historical_run(&store, &app_name, tenant, run_id).await
+        }
+    });
+
+    let report = match report_res {
+        Ok(r) => r,
+        Err(falak_flow_runtime::StoreError::NotFound) => {
+            return Err(format!(
+                "historical run `{run_id}` (or its pinned plan revision) not found for app `{app_name}`"
+            ));
+        }
+        Err(e) => return Err(format!("offline replay failed: {e}")),
+    };
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("cannot serialize replay report: {e}"))?
+        );
+    } else {
+        println!(
+            "replay: {} ({} rev {}, plan sha256:{})",
+            report.run_id, report.flow_name, report.flow_revision, report.plan_hash
+        );
+        println!(
+            "status: original={:?} replayed={:?}  outcome: original={} replayed={}",
+            report.original_status,
+            report.replayed_status,
+            report.original_outcome.as_deref().unwrap_or("<none>"),
+            report.replayed_outcome.as_deref().unwrap_or("<none>"),
+        );
+        println!(
+            "events: original={} replayed={}  model_calls_replayed={}  consistent={}",
+            report.original_events,
+            report.replayed_events,
+            report.model_calls_replayed,
+            report.consistent
+        );
+        for m in &report.mismatches {
+            println!("  MISMATCH [{}]: {}", m.kind, m.message);
+        }
     }
-    let plan = plans
-        .first()
-        .ok_or_else(|| format!("no flows found in `{}`", dir.display()))?;
-    let _ = run_id;
-    cmd_simulate(dir, &plan.name, input_path, "approved", as_json)
+    Ok(if report.consistent { 0 } else { 3 })
 }
 
 #[cfg(not(feature = "flow"))]
@@ -611,7 +808,8 @@ pub fn cmd_replay(
     _dir: &Path,
     _run_id: &str,
     _offline: bool,
-    _input_path: Option<&Path>,
+    _database_url: Option<&str>,
+    _tenant: &str,
     _as_json: bool,
 ) -> Result<u8, String> {
     Err(FLOW_DISABLED_MSG.into())

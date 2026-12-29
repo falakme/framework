@@ -10,8 +10,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | :- | :- | :- |
 | 1 | Atomic local business operations, lease renewal & error audit (§3.1, §3.6, §12) | done |
 | 2 | Concurrent bounded scheduler & multi-step / nested fork-join (§3.2, §3.6) | done |
-| 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | in progress |
-| 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | pending |
+| 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | done |
+| 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | in progress |
 | 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | pending |
 | 6 | Real document intelligence pipeline (§6) | pending |
 | 7 | Full Falak Office Compute integration (§7) | pending |
@@ -42,24 +42,24 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Single-step, multi-step, nested, conditional fork/join + out-of-order, retries, failures, cancel, restart tests
 
 ### §3.3 Atomic and reproducible builds
-- [ ] `.falak/.build.lock` serialization
-- [ ] Staged generation builds for Core + Flow (`falak.lock`, `falak-flow.lock`, `.falak/ir.json`, `.falak/flows/`, OpenAPI, TS)
-- [ ] Interrupted/failed build preserves last valid generation
-- [ ] Stale Flow artifact cleanup when flows are deleted or renamed
+- [x] `.falak/.build.lock` serialization
+- [x] Staged generation builds for Core + Flow (`falak.lock`, `falak-flow.lock`, `.falak/ir.json`, `.falak/flows/`, OpenAPI, TS)
+- [x] Interrupted/failed build preserves last valid generation
+- [x] Stale Flow artifact cleanup when flows are deleted or renamed
 
 ### §3.4 Simulation correctness
-- [ ] Exit codes distinguishing Succeeded (0), Waiting (2), Failed/NeedsAttention/Cancelled (3), Incomplete (4)
-- [ ] Configurable `--max-steps`, `--fixtures`, `--clock-step-ms`, `--decision`
-- [ ] Unresolved operation dependency reporting
-- [ ] Human-readable and `--json` execution traces
+- [x] Exit codes distinguishing Succeeded (0), Waiting (2), Failed/NeedsAttention/Cancelled (3), Incomplete (4)
+- [x] Configurable `--max-steps`, `--fixtures`, `--clock-step-ms`, `--decision`
+- [x] Unresolved operation dependency reporting
+- [x] Human-readable and `--json` execution traces
 
 ### §3.5 Genuine historical replay
-- [ ] `falak flow replay <run_id> --offline` uses pinned revision, hash verification, recorded inputs/outputs/waits/model calls/timestamps
-- [ ] Zero external network calls, model calls, or business mutations
-- [ ] Mismatch reporting and strict failure on missing run
+- [x] `falak flow replay <run_id> --offline` uses pinned revision, hash verification, recorded inputs/outputs/waits/model calls/timestamps
+- [x] Zero external network calls, model calls, or business mutations
+- [x] Mismatch reporting and strict failure on missing run
 
 ### §3.6 Error handling audit
-- [ ] Zero silently ignored critical errors in scheduler ticks, step commit/fail, effect settlement, DB tx, background tasks, schedules, reloads, model accounting
+- [x] Zero silently ignored critical errors in scheduler ticks, step commit/fail, effect settlement, DB tx, background tasks, schedules, reloads, model accounting
 
 ### §4 Modular operation framework
 - [ ] Extended `Descriptor` metadata (`required_permissions`, `default_retry`, `cost_unit`, `idempotent`, `examples`)

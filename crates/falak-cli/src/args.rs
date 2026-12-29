@@ -84,6 +84,9 @@ pub struct Extra {
     pub url: Option<String>,
     pub run_id: Option<String>,
     pub offline: bool,
+    pub max_steps: Option<usize>,
+    pub fixtures: Option<PathBuf>,
+    pub clock_step_ms: Option<i64>,
 }
 
 pub const DEFAULT_PORT: u16 = 8787;
@@ -276,6 +279,27 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 args.extra.url = Some(it.next().ok_or("`--url` needs a value")?.clone());
             }
             "--offline" => args.extra.offline = true,
+            "--max-steps" => {
+                let v = it.next().ok_or("`--max-steps` needs a value")?;
+                args.extra.max_steps = Some(
+                    v.parse::<usize>()
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or_else(|| format!("`{v}` is not a positive step limit"))?,
+                );
+            }
+            "--fixtures" => {
+                args.extra.fixtures = Some(PathBuf::from(
+                    it.next().ok_or("`--fixtures` needs a value")?,
+                ));
+            }
+            "--clock-step-ms" => {
+                let v = it.next().ok_or("`--clock-step-ms` needs a value")?;
+                args.extra.clock_step_ms =
+                    Some(v.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| {
+                        format!("`{v}` is not a valid non-negative millisecond step")
+                    })?);
+            }
             "-h" | "--help" => args.command = Command::Help,
             flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
             path => {

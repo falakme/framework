@@ -9,6 +9,7 @@ pub mod api;
 pub mod approval;
 pub mod effects;
 pub mod registry;
+pub mod replay;
 pub mod scheduler;
 pub mod store;
 pub mod triggers;
@@ -25,6 +26,7 @@ pub use registry::{
     ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry, Registered,
     StepContext, StepFuture,
 };
+pub use replay::{ReplayMismatch, ReplayReport, replay_historical_run};
 pub use scheduler::{FlowCoordinator, SchedulerConfig, SchedulerDiagnosticsSnapshot};
 pub use store::{
     AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome, AuditEventView,
