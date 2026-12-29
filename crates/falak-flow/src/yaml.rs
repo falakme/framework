@@ -12,7 +12,8 @@ use falak_core::{
 use serde_json::Value as JsonValue;
 
 use crate::plan::{
-    ApprovalRoutes, FLOW_VERSION, FlowStep, RetryPolicy, StepKind, SwitchCase, Trigger,
+    AggregateSpec, ApprovalRoutes, FLOW_VERSION, FilterSpec, FlowStep, MAX_MAP_ITEMS, RetryPolicy,
+    StepKind, SwitchCase, Trigger,
 };
 
 /// One Flow source file. `path` is relative to the app root with `/` separators.
@@ -228,7 +229,16 @@ fn read_trigger(ctx: &mut Ctx, node: &Node) -> Option<Trigger> {
         ctx,
         node,
         "trigger",
-        &["kind", "input", "event", "cron", "binding"],
+        &[
+            "kind",
+            "input",
+            "event",
+            "cron",
+            "binding",
+            "media_types",
+            "flow",
+            "outcome",
+        ],
     )?;
     let kind_node = m.require(ctx, "kind")?;
     let kind = read_str(ctx, kind_node, "trigger.kind")?;
@@ -266,8 +276,35 @@ fn read_trigger(ctx: &mut Ctx, node: &Node) -> Option<Trigger> {
                 .and_then(|n| read_name(ctx, n, "trigger.binding"));
             binding.map(|binding| Trigger::Webhook { binding })
         }
+        "document_arrival" => {
+            let media_types = m
+                .take("media_types")
+                .map(|n| {
+                    falak_core::reader::read_list(ctx, n, "media_types", |c, x| {
+                        read_str(c, x, "media_type").map(str::to_string)
+                    })
+                })
+                .unwrap_or_default();
+            Some(Trigger::DocumentArrival { media_types })
+        }
+        "flow_completed" => {
+            let flow = m
+                .require(ctx, "flow")
+                .and_then(|n| read_name(ctx, n, "trigger.flow"));
+            let outcome = m
+                .take("outcome")
+                .and_then(|n| read_name(ctx, n, "trigger.outcome"));
+            flow.map(|flow| Trigger::FlowCompleted { flow, outcome })
+        }
         other => {
-            const ALLOWED: [&str; 4] = ["manual", "event", "schedule", "webhook"];
+            const ALLOWED: [&str; 6] = [
+                "manual",
+                "event",
+                "schedule",
+                "webhook",
+                "document_arrival",
+                "flow_completed",
+            ];
             let help = closest(other, &ALLOWED).map_or_else(
                 || format!("allowed: {}", ALLOWED.join(", ")),
                 |c| format!("did you mean `{c}`?"),
@@ -314,9 +351,24 @@ fn read_step(
             "fork" => read_fork_step(ctx, id, node)?,
             "join" => read_join_step(ctx, id, node)?,
             "wait" => read_wait_step(ctx, id, node, positions)?,
+            "delay" => read_delay_step(ctx, id, node)?,
+            "transform" => read_transform_step(ctx, id, node, positions)?,
+            "map" => read_map_step(ctx, id, node, positions)?,
+            "subflow" => read_subflow_step(ctx, id, node, positions)?,
             "end" => read_end_step(ctx, id, node)?,
             other => {
-                const ALLOWED: [&str; 6] = ["approval", "switch", "fork", "join", "wait", "end"];
+                const ALLOWED: [&str; 10] = [
+                    "approval",
+                    "switch",
+                    "fork",
+                    "join",
+                    "wait",
+                    "delay",
+                    "transform",
+                    "map",
+                    "subflow",
+                    "end",
+                ];
                 let help = closest(other, &ALLOWED).map_or_else(
                     || {
                         format!(
@@ -361,7 +413,15 @@ fn read_action_step(
         ctx,
         node,
         &format!("step `{id}`"),
-        &["uses", "with", "next", "retry", "timeout_seconds"],
+        &[
+            "uses",
+            "with",
+            "next",
+            "retry",
+            "timeout_seconds",
+            "on_error",
+            "compensate",
+        ],
     )?;
     let uses = m.require(ctx, "uses").and_then(|n| {
         positions.uses.insert(id.to_string(), n.position);
@@ -388,6 +448,12 @@ fn read_action_step(
         positions.timeouts.insert(id.to_string(), n.position);
         read_u32(ctx, n, "timeout_seconds", 1, u32::MAX)
     });
+    let on_error = m
+        .take("on_error")
+        .and_then(|n| read_name(ctx, n, "on_error"));
+    let compensate = m
+        .take("compensate")
+        .and_then(|n| read_name(ctx, n, "compensate"));
     m.finish(ctx);
     Some(StepKind::Action {
         uses: uses?,
@@ -395,6 +461,8 @@ fn read_action_step(
         next: next?,
         retry,
         timeout_seconds,
+        on_error,
+        compensate,
     })
 }
 
@@ -467,7 +535,14 @@ fn read_approval_step(
         ctx,
         node,
         &format!("step `{id}`"),
-        &["kind", "subject", "role", "timeout_seconds", "routes"],
+        &[
+            "kind",
+            "subject",
+            "role",
+            "timeout_seconds",
+            "routes",
+            "allow_self_approval",
+        ],
     )?;
     let _ = m.take("kind");
     let subject = m.require(ctx, "subject").and_then(|n| {
@@ -482,6 +557,9 @@ fn read_approval_step(
     let timeout_seconds = m
         .require(ctx, "timeout_seconds")
         .and_then(|n| read_u32(ctx, n, "timeout_seconds", 1, u32::MAX));
+    let allow_self_approval = m
+        .take("allow_self_approval")
+        .and_then(|n| read_bool(ctx, n, "allow_self_approval"));
     let routes = m.require(ctx, "routes").and_then(|n| {
         let mut rm = MapReader::new(
             ctx,
@@ -511,6 +589,7 @@ fn read_approval_step(
         role: role?,
         timeout_seconds: timeout_seconds?,
         routes: routes?,
+        allow_self_approval,
     })
 }
 
@@ -547,9 +626,13 @@ fn read_switch_step(
             ctx.error("empty_list", cn.position, "switch `cases` cannot be empty");
         }
         for item in items {
-            let Some(mut cm) = MapReader::new(ctx, item, "switch case", &["equals", "next"]) else {
+            let Some(mut cm) = MapReader::new(ctx, item, "switch case", &["op", "equals", "next"])
+            else {
                 continue;
             };
+            let op = cm
+                .take("op")
+                .and_then(|x| read_str(ctx, x, "case.op").map(str::to_string));
             let equals = cm
                 .require(ctx, "equals")
                 .and_then(|x| node_to_json(ctx, x, "case.equals"));
@@ -558,7 +641,7 @@ fn read_switch_step(
                 .and_then(|x| read_name(ctx, x, "case.next"));
             cm.finish(ctx);
             if let (Some(equals), Some(next)) = (equals, next) {
-                cases.push(SwitchCase { equals, next });
+                cases.push(SwitchCase { op, equals, next });
             }
         }
     }
@@ -655,6 +738,217 @@ fn read_wait_step(
         timeout_seconds: timeout_seconds?,
         on_signal,
         on_timeout: on_timeout?,
+    })
+}
+
+fn read_delay_step(ctx: &mut Ctx, id: &str, node: &Node) -> Option<StepKind> {
+    let mut m = MapReader::new(
+        ctx,
+        node,
+        &format!("step `{id}`"),
+        &["kind", "seconds", "next"],
+    )?;
+    let _ = m.take("kind");
+    let seconds = m
+        .require(ctx, "seconds")
+        .and_then(|n| read_u32(ctx, n, "seconds", 1, 31_536_000));
+    let next = m
+        .require(ctx, "next")
+        .and_then(|n| read_name(ctx, n, "next"));
+    m.finish(ctx);
+    Some(StepKind::Delay {
+        seconds: seconds?,
+        next: next?,
+    })
+}
+
+fn read_transform_step(
+    ctx: &mut Ctx,
+    id: &str,
+    node: &Node,
+    positions: &mut FlowPositions,
+) -> Option<StepKind> {
+    let mut m = MapReader::new(
+        ctx,
+        node,
+        &format!("step `{id}`"),
+        &["kind", "map", "filter", "aggregate", "set_vars", "next"],
+    )?;
+    let _ = m.take("kind");
+    let mut map = BTreeMap::new();
+    if let Some(mn) = m.take("map")
+        && let Some(mm) = MapReader::new(ctx, mn, &format!("steps.{id}.map"), &[])
+    {
+        for e in mm.entries() {
+            positions
+                .with_entries
+                .insert((id.to_string(), e.key.clone()), e.key_position);
+            if let Some(v) = node_to_json(ctx, &e.value, &format!("steps.{id}.map.{}", e.key)) {
+                map.insert(e.key.clone(), v);
+            }
+        }
+    }
+    let filter = m.take("filter").and_then(|fn_node| {
+        let mut fm = MapReader::new(
+            ctx,
+            fn_node,
+            &format!("steps.{id}.filter"),
+            &["source", "field", "op", "value"],
+        )?;
+        let source = fm
+            .require(ctx, "source")
+            .and_then(|n| read_str(ctx, n, "filter.source").map(str::to_string));
+        let field = fm
+            .require(ctx, "field")
+            .and_then(|n| read_str(ctx, n, "filter.field").map(str::to_string));
+        let op = fm
+            .require(ctx, "op")
+            .and_then(|n| read_str(ctx, n, "filter.op").map(str::to_string));
+        let value = fm
+            .require(ctx, "value")
+            .and_then(|n| node_to_json(ctx, n, "filter.value"));
+        fm.finish(ctx);
+        Some(FilterSpec {
+            source: source?,
+            field: field?,
+            op: op?,
+            value: value?,
+        })
+    });
+    let aggregate = m.take("aggregate").and_then(|an_node| {
+        let mut am = MapReader::new(
+            ctx,
+            an_node,
+            &format!("steps.{id}.aggregate"),
+            &["source", "field", "op"],
+        )?;
+        let source = am
+            .require(ctx, "source")
+            .and_then(|n| read_str(ctx, n, "aggregate.source").map(str::to_string));
+        let field = am
+            .take("field")
+            .and_then(|n| read_str(ctx, n, "aggregate.field").map(str::to_string));
+        let op = am
+            .require(ctx, "op")
+            .and_then(|n| read_str(ctx, n, "aggregate.op").map(str::to_string));
+        am.finish(ctx);
+        Some(AggregateSpec {
+            source: source?,
+            field,
+            op: op?,
+        })
+    });
+    let mut set_vars = BTreeMap::new();
+    if let Some(vn) = m.take("set_vars")
+        && let Some(vm) = MapReader::new(ctx, vn, &format!("steps.{id}.set_vars"), &[])
+    {
+        for e in vm.entries() {
+            if let Some(v) = node_to_json(ctx, &e.value, &format!("steps.{id}.set_vars.{}", e.key))
+            {
+                set_vars.insert(e.key.clone(), v);
+            }
+        }
+    }
+    let next = m
+        .require(ctx, "next")
+        .and_then(|n| read_name(ctx, n, "next"));
+    m.finish(ctx);
+    Some(StepKind::Transform {
+        map,
+        filter,
+        aggregate,
+        set_vars,
+        next: next?,
+    })
+}
+
+fn read_map_step(
+    ctx: &mut Ctx,
+    id: &str,
+    node: &Node,
+    positions: &mut FlowPositions,
+) -> Option<StepKind> {
+    let mut m = MapReader::new(
+        ctx,
+        node,
+        &format!("step `{id}`"),
+        &["kind", "items", "uses", "with", "max_items", "next"],
+    )?;
+    let _ = m.take("kind");
+    let items = m.require(ctx, "items").and_then(|n| {
+        positions
+            .selectors
+            .insert((id.to_string(), "items".into()), n.position);
+        read_str(ctx, n, "items").map(str::to_string)
+    });
+    let uses = m.require(ctx, "uses").and_then(|n| {
+        positions.uses.insert(id.to_string(), n.position);
+        read_str(ctx, n, "uses").map(str::to_string)
+    });
+    let mut with = BTreeMap::new();
+    if let Some(with_node) = m.take("with")
+        && let Some(wm) = MapReader::new(ctx, with_node, &format!("steps.{id}.with"), &[])
+    {
+        for e in wm.entries() {
+            if let Some(val) = node_to_json(ctx, &e.value, &format!("steps.{id}.with.{}", e.key)) {
+                with.insert(e.key.clone(), val);
+            }
+        }
+    }
+    let max_items = m
+        .take("max_items")
+        .and_then(|n| read_u32(ctx, n, "max_items", 1, MAX_MAP_ITEMS))
+        .unwrap_or(100);
+    let next = m
+        .require(ctx, "next")
+        .and_then(|n| read_name(ctx, n, "next"));
+    m.finish(ctx);
+    Some(StepKind::Map {
+        items: items?,
+        uses: uses?,
+        with,
+        max_items,
+        next: next?,
+    })
+}
+
+fn read_subflow_step(
+    ctx: &mut Ctx,
+    id: &str,
+    node: &Node,
+    positions: &mut FlowPositions,
+) -> Option<StepKind> {
+    let mut m = MapReader::new(
+        ctx,
+        node,
+        &format!("step `{id}`"),
+        &["kind", "flow", "input", "next"],
+    )?;
+    let _ = m.take("kind");
+    let flow = m
+        .require(ctx, "flow")
+        .and_then(|n| read_name(ctx, n, "flow"));
+    let mut input = BTreeMap::new();
+    if let Some(in_node) = m.take("input")
+        && let Some(im) = MapReader::new(ctx, in_node, &format!("steps.{id}.input"), &[])
+    {
+        for e in im.entries() {
+            positions
+                .with_entries
+                .insert((id.to_string(), e.key.clone()), e.key_position);
+            if let Some(val) = node_to_json(ctx, &e.value, &format!("steps.{id}.input.{}", e.key)) {
+                input.insert(e.key.clone(), val);
+            }
+        }
+    }
+    let next = m
+        .require(ctx, "next")
+        .and_then(|n| read_name(ctx, n, "next"));
+    m.finish(ctx);
+    Some(StepKind::Subflow {
+        flow: flow?,
+        input,
+        next: next?,
     })
 }
 

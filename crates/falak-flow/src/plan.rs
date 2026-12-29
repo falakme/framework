@@ -112,14 +112,36 @@ impl RetryPolicy {
     }
 }
 
+/// Hard ceilings enforced by the Flow compiler and runtime.
+pub const MAX_STEPS: usize = 200;
+pub const MAX_MAP_ITEMS: u32 = 1_000;
+pub const MAX_SUBFLOW_DEPTH: u32 = 5;
+
 /// What starts a flow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Trigger {
-    Manual { input: String },
-    Event { event: String },
-    Schedule { cron: String },
-    Webhook { binding: String },
+    Manual {
+        input: String,
+    },
+    Event {
+        event: String,
+    },
+    Schedule {
+        cron: String,
+    },
+    Webhook {
+        binding: String,
+    },
+    DocumentArrival {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media_types: Vec<String>,
+    },
+    FlowCompleted {
+        flow: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+    },
 }
 
 /// Explicit routes out of a human approval step.
@@ -130,11 +152,32 @@ pub struct ApprovalRoutes {
     pub expired: String,
 }
 
-/// One equality branch of a `switch` step.
+/// One branch of a `switch` step supporting equality and relational predicates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchCase {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
     pub equals: serde_json::Value,
     pub next: String,
+}
+
+/// Declarative list filter specification for a `transform` step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterSpec {
+    pub source: String,
+    pub field: String,
+    pub op: String,
+    pub value: serde_json::Value,
+}
+
+/// Declarative integer aggregation specification for a `transform` step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AggregateSpec {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// Supported: `count`, `sum`, `min`, `max`.
+    pub op: String,
 }
 
 /// Kind-specific fields for a step in a compiled [`FlowPlan`].
@@ -150,12 +193,18 @@ pub enum StepKind {
         retry: Option<RetryPolicy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_seconds: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compensate: Option<String>,
     },
     Approval {
         subject: String,
         role: String,
         timeout_seconds: u32,
         routes: ApprovalRoutes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_self_approval: Option<bool>,
     },
     Switch {
         value: String,
@@ -177,6 +226,35 @@ pub enum StepKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_signal: Option<String>,
         on_timeout: String,
+    },
+    Delay {
+        seconds: u32,
+        next: String,
+    },
+    Transform {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        map: BTreeMap<String, serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<FilterSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aggregate: Option<AggregateSpec>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        set_vars: BTreeMap<String, serde_json::Value>,
+        next: String,
+    },
+    Map {
+        items: String,
+        uses: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        with: BTreeMap<String, serde_json::Value>,
+        max_items: u32,
+        next: String,
+    },
+    Subflow {
+        flow: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        input: BTreeMap<String, serde_json::Value>,
+        next: String,
     },
     End {
         outcome: String,

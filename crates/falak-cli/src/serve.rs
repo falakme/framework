@@ -781,10 +781,47 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         let doc_pipeline = Arc::new(falak_models::DocumentPipeline::new());
         reg.register(Arc::new(falak_flow_runtime::DocumentExtractOperation::new(
             doc_pipeline,
-            artifact_store,
+            artifact_store.clone(),
             store.clone(),
         )))
         .map_err(|e| format!("cannot register documents.extract: {e}"))?;
+
+        // Load declarative connectors.yaml if present and register foundational connectors.
+        let connectors_path = std::env::var("FALAK_CONNECTORS_CONFIG")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| dir.join("connectors.yaml"));
+        let connectors_cfg = if connectors_path.is_file() {
+            Arc::new(
+                falak_flow_runtime::ConnectorsConfig::load_file(&connectors_path).map_err(|e| {
+                    format!(
+                        "invalid connectors config `{}`: {e}",
+                        connectors_path.display()
+                    )
+                })?,
+            )
+        } else {
+            Arc::new(falak_flow_runtime::ConnectorsConfig {
+                connectors_version: 1,
+                connectors: Default::default(),
+            })
+        };
+        let conn_driver: Arc<dyn NativeDriver> = match &stack.driver_stack {
+            DriverStack::Sqlite { driver, .. } => driver.clone(),
+            DriverStack::Postgres { driver, .. } => driver.clone(),
+        };
+        falak_flow_runtime::register_connectors(
+            &mut reg,
+            falak_flow_runtime::ConnectorRuntime {
+                config: connectors_cfg,
+                limiter: falak_flow_runtime::RateLimiter::default(),
+                ir: Arc::new(first.ir.clone()),
+                driver: conn_driver,
+                store: store.clone(),
+                blobs: artifact_store,
+            },
+        )
+        .map_err(|e| format!("cannot register connectors: {e}"))?;
 
         // Optional Falak Office Compute v2 delegation (local-only apps skip this cleanly).
         if let Some(o) = &stack.office {
@@ -801,10 +838,26 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
             .map_err(|e| format!("cannot register office.compute: {e}"))?;
         }
 
+        let reg_arc = Arc::new(RwLock::new(reg));
+        {
+            let mut guard = reg_arc.write().unwrap_or_else(|e| e.into_inner());
+            guard
+                .register(Arc::new(falak_flow_runtime::FlowMapOperation::new(
+                    reg_arc.clone(),
+                )))
+                .map_err(|e| format!("cannot register flow.map: {e}"))?;
+            guard
+                .register(Arc::new(falak_flow_runtime::FlowSubflowOperation::new(
+                    store.clone(),
+                    reg_arc.clone(),
+                )))
+                .map_err(|e| format!("cannot register flow.subflow: {e}"))?;
+        }
+
         let coordinator = falak_flow_runtime::FlowCoordinator::new(
             first.ir.app.name.clone(),
             store.clone(),
-            Arc::new(RwLock::new(reg)),
+            reg_arc,
         );
         let now_ms = falak_contracts::support::wall_clock_micros() / 1_000;
         coordinator

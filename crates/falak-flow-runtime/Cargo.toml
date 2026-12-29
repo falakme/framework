@@ -19,8 +19,10 @@ postgres = ["dep:falak-driver-postgres", "sqlx/postgres"]
 [dependencies]
 falak-contracts.workspace = true
 falak-core.workspace = true
+falak-egress = { path = "../falak-egress", version = "1.1.1" }
 falak-flow.workspace = true
 falak-models.workspace = true
+falak-storage = { path = "../falak-storage", version = "1.1.1" }
 falak-runtime-native = { path = "../falak-runtime-native", version = "1.1.1" }
 falak-driver-sqlite = { path = "../falak-driver-sqlite", version = "1.1.1", optional = true }
 falak-driver-postgres = { path = "../falak-driver-postgres", version = "1.1.1", optional = true }

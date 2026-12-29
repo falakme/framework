@@ -8,7 +8,9 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     catalog::OperationCatalog,
-    plan::{FLOW_VERSION, FlowPlan, ResolvedOperation, StepKind, Trigger},
+    plan::{
+        FLOW_VERSION, FlowPlan, MAX_MAP_ITEMS, MAX_STEPS, ResolvedOperation, StepKind, Trigger,
+    },
     yaml::{FlowAst, FlowSourceFile, parse_flow_file},
 };
 
@@ -120,6 +122,19 @@ pub fn compile_flow(
                 ),
             );
         }
+    }
+
+    if ast.steps.len() > MAX_STEPS {
+        diags.push(Diagnostic::error(
+            "too_many_steps",
+            file,
+            Position { line: 1, column: 1 },
+            format!(
+                "flow `{}` declares {} steps, exceeding MAX_STEPS ({MAX_STEPS})",
+                ast.name,
+                ast.steps.len()
+            ),
+        ));
     }
 
     // 4. Start step existence.
@@ -327,7 +342,43 @@ pub fn compile_flow(
                     ));
                 }
             }
-            StepKind::End { .. } => {}
+            StepKind::Delay { seconds, .. } => {
+                if *seconds == 0 {
+                    diags.push(Diagnostic::error(
+                        "out_of_range",
+                        file,
+                        step_pos,
+                        format!("delay step `{id}` seconds must be >= 1"),
+                    ));
+                }
+            }
+            StepKind::Map {
+                uses, max_items, ..
+            } => {
+                if *max_items == 0 || *max_items > MAX_MAP_ITEMS {
+                    diags.push(Diagnostic::error(
+                        "out_of_range",
+                        file,
+                        step_pos,
+                        format!(
+                            "map step `{id}` max_items ({max_items}) must be between 1 and {MAX_MAP_ITEMS}"
+                        ),
+                    ));
+                }
+                if catalog.get(uses).is_none() {
+                    diags.push(Diagnostic::error(
+                        "unknown_operation",
+                        file,
+                        step_pos,
+                        format!("map step `{id}` references unknown operation `{uses}`"),
+                    ));
+                } else if let Some(desc) = catalog.get(uses) {
+                    operations
+                        .entry(desc.id())
+                        .or_insert_with(|| ResolvedOperation::from(desc));
+                }
+            }
+            StepKind::Transform { .. } | StepKind::Subflow { .. } | StepKind::End { .. } => {}
         }
     }
 
@@ -619,7 +670,21 @@ fn validate_fork_join_scopes(ast: &FlowAst, file: &str, diags: &mut Vec<Diagnost
 /// Outgoing control-flow target step IDs for a step.
 pub(crate) fn outgoing_edges(kind: &StepKind) -> Vec<&str> {
     match kind {
-        StepKind::Action { next, .. } => vec![next.as_str()],
+        StepKind::Action {
+            next,
+            on_error,
+            compensate,
+            ..
+        } => {
+            let mut out = vec![next.as_str()];
+            if let Some(e) = on_error {
+                out.push(e.as_str());
+            }
+            if let Some(c) = compensate {
+                out.push(c.as_str());
+            }
+            out
+        }
         StepKind::Approval { routes, .. } => vec![
             routes.approved.as_str(),
             routes.rejected.as_str(),
@@ -648,6 +713,10 @@ pub(crate) fn outgoing_edges(kind: &StepKind) -> Vec<&str> {
             out.push(on_timeout.as_str());
             out
         }
+        StepKind::Delay { next, .. }
+        | StepKind::Transform { next, .. }
+        | StepKind::Map { next, .. }
+        | StepKind::Subflow { next, .. } => vec![next.as_str()],
         StepKind::End { .. } => Vec::new(),
     }
 }
@@ -794,9 +863,10 @@ fn validate_json_selectors(
 pub enum Selector {
     Input { path: Vec<String> },
     StepOutput { step_id: String, path: Vec<String> },
+    Var { path: Vec<String> },
 }
 
-/// Parse a `$input[.<field>...]` or `$steps.<id>.output[.<field>...]` selector.
+/// Parse a `$input[...]`, `$vars[...]` or `$steps.<id>.output[...]` selector.
 pub fn parse_selector(raw: &str) -> Result<Selector, String> {
     if raw == "$input" {
         return Ok(Selector::Input { path: Vec::new() });
@@ -809,6 +879,15 @@ pub fn parse_selector(raw: &str) -> Result<Selector, String> {
             ));
         }
         return Ok(Selector::Input { path: segs });
+    }
+    if let Some(rest) = raw.strip_prefix("$vars.") {
+        let segs: Vec<String> = rest.split('.').map(str::to_string).collect();
+        if segs.is_empty() || segs.iter().any(|s| !falak_core::reader::is_name(s)) {
+            return Err(format!(
+                "invalid selector `{raw}`: path segments must be valid names"
+            ));
+        }
+        return Ok(Selector::Var { path: segs });
     }
     if let Some(rest) = raw.strip_prefix("$steps.") {
         let mut parts = rest.split('.');
@@ -851,7 +930,7 @@ fn validate_selector_str(
     diags: &mut Vec<Diagnostic>,
 ) {
     match parse_selector(raw) {
-        Ok(Selector::Input { .. }) => {}
+        Ok(Selector::Input { .. }) | Ok(Selector::Var { .. }) => {}
         Ok(Selector::StepOutput {
             step_id: ref_step, ..
         }) => {

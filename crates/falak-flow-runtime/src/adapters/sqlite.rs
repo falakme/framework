@@ -286,6 +286,10 @@ async fn sync_run_state(
 fn resolve_preview_subject(selector: &str, state: &RunState) -> JsonValue {
     match falak_flow::validate::parse_selector(selector) {
         Ok(falak_flow::validate::Selector::Input { path }) => descend(&state.input, &path),
+        Ok(falak_flow::validate::Selector::Var { path }) => path
+            .split_first()
+            .and_then(|(first, rest)| state.vars.get(first).map(|v| descend(v, rest)))
+            .unwrap_or(JsonValue::Null),
         Ok(falak_flow::validate::Selector::StepOutput { step_id, path }) => state
             .steps
             .get(&step_id)
@@ -532,6 +536,7 @@ impl FlowStore for SqliteFlowStore {
 
             let run_id = uuid::Uuid::new_v4().to_string();
             let mut state = RunState::new(&plan, &run_id, req.input, req.input_revision);
+            state.initiator = Some(req.subject.clone());
             apply(&plan, &mut state, Event::Start, now_ms).map_err(map_transition_err)?;
 
             let roles_json = serde_json::to_string(&req.roles)

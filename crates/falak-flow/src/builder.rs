@@ -105,6 +105,8 @@ impl FlowBuilder {
                 next: next.into(),
                 retry: None,
                 timeout_seconds: None,
+                on_error: None,
+                compensate: None,
             },
         )
     }
@@ -131,6 +133,8 @@ impl FlowBuilder {
                 next: next.into(),
                 retry,
                 timeout_seconds,
+                on_error: None,
+                compensate: None,
             },
         )
     }
@@ -151,6 +155,7 @@ impl FlowBuilder {
                 role: role.into(),
                 timeout_seconds,
                 routes,
+                allow_self_approval: None,
             },
         )
     }

@@ -33,6 +33,24 @@ pub fn to_mermaid(plan: &FlowPlan) -> String {
             StepKind::Wait { .. } => {
                 format!("  {id}[\"{}\"]\n", escape(&format!("{id} (wait)")))
             }
+            StepKind::Delay { seconds, .. } => {
+                format!(
+                    "  {id}[\"{}\"]\n",
+                    escape(&format!("{id} (delay {seconds}s)"))
+                )
+            }
+            StepKind::Transform { .. } => {
+                format!("  {id}[\"{}\"]\n", escape(&format!("{id} (transform)")))
+            }
+            StepKind::Map { uses, .. } => {
+                format!("  {id}[[\"{}\"]]\n", escape(&format!("{id} (map: {uses})")))
+            }
+            StepKind::Subflow { flow, .. } => {
+                format!(
+                    "  {id}[[\"{}\"]]\n",
+                    escape(&format!("{id} (subflow: {flow})"))
+                )
+            }
             StepKind::End { outcome } => {
                 format!("  {id}([\"{}\"])\n", escape(&format!("{id}: {outcome}")))
             }
@@ -43,8 +61,19 @@ pub fn to_mermaid(plan: &FlowPlan) -> String {
     out.push_str(&format!("  __start --> {}\n", plan.start));
     for (id, step) in &plan.steps {
         match &step.kind {
-            StepKind::Action { next, .. } => {
+            StepKind::Action {
+                next,
+                on_error,
+                compensate,
+                ..
+            } => {
                 out.push_str(&format!("  {id} --> {next}\n"));
+                if let Some(err_t) = on_error {
+                    out.push_str(&format!("  {id} -->|\"on_error\"| {err_t}\n"));
+                }
+                if let Some(comp_t) = compensate {
+                    out.push_str(&format!("  {id} -->|\"compensate\"| {comp_t}\n"));
+                }
             }
             StepKind::Approval { routes, .. } => {
                 out.push_str(&format!("  {id} -->|\"approved\"| {}\n", routes.approved));
@@ -75,6 +104,12 @@ pub fn to_mermaid(plan: &FlowPlan) -> String {
                     out.push_str(&format!("  {id} -->|\"signal\"| {sig}\n"));
                 }
                 out.push_str(&format!("  {id} -->|\"timeout\"| {on_timeout}\n"));
+            }
+            StepKind::Delay { next, .. }
+            | StepKind::Transform { next, .. }
+            | StepKind::Map { next, .. }
+            | StepKind::Subflow { next, .. } => {
+                out.push_str(&format!("  {id} --> {next}\n"));
             }
             StepKind::End { .. } => {}
         }

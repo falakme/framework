@@ -122,6 +122,10 @@ pub struct RunState {
     pub outcome: Option<String>,
     pub events: Vec<RunEvent>,
     pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<String>,
 }
 
 impl RunState {
@@ -177,6 +181,8 @@ impl RunState {
             outcome: None,
             events: Vec::new(),
             cancelled: false,
+            vars: BTreeMap::new(),
+            initiator: None,
         }
     }
 
@@ -355,10 +361,37 @@ pub fn apply(
             let plan_step = plan.steps.get(&step_id).ok_or_else(|| {
                 TransitionError::InvalidState(format!("unknown step `{step_id}`"))
             })?;
-            let StepKind::Action { uses, with, .. } = &plan_step.kind else {
-                return Err(TransitionError::InvalidState(format!(
-                    "step `{step_id}` is not an action step"
-                )));
+            let (uses, resolved_input) = match &plan_step.kind {
+                StepKind::Action { uses, with, .. } => {
+                    (uses.clone(), resolve_with_map(with, state))
+                }
+                StepKind::Map {
+                    items,
+                    uses,
+                    with,
+                    max_items,
+                    ..
+                } => (
+                    "flow.map@1.0.0".to_string(),
+                    serde_json::json!({
+                        "items": resolve_selector_value(items, state),
+                        "uses": uses,
+                        "with": resolve_with_map(with, state),
+                        "max_items": max_items,
+                    }),
+                ),
+                StepKind::Subflow { flow, input, .. } => (
+                    "flow.subflow@1.0.0".to_string(),
+                    serde_json::json!({
+                        "flow": flow,
+                        "input": resolve_with_map(input, state),
+                    }),
+                ),
+                _ => {
+                    return Err(TransitionError::InvalidState(format!(
+                        "step `{step_id}` is not an action step"
+                    )));
+                }
             };
             let inst = state.steps.get(&step_id).ok_or_else(|| {
                 TransitionError::InvalidState(format!("missing instance `{step_id}`"))
@@ -369,7 +402,6 @@ pub fn apply(
                     inst.status
                 )));
             }
-            let resolved_input = resolve_with_map(with, state);
             let fence = state.next_fence;
             state.next_fence += 1;
 
@@ -440,7 +472,9 @@ pub fn apply(
             if !state.cancelled && !matches!(state.status, RunStatus::Failed | RunStatus::Cancelled)
             {
                 let next_step = match &plan.steps[&step_id].kind {
-                    StepKind::Action { next, .. } => Some(next.clone()),
+                    StepKind::Action { next, .. }
+                    | StepKind::Map { next, .. }
+                    | StepKind::Subflow { next, .. } => Some(next.clone()),
                     _ => None,
                 };
                 if let Some(next) = next_step {
@@ -506,24 +540,42 @@ pub fn apply(
                 );
                 refresh_run_status(state);
             } else {
+                let (on_error, compensate) = match &plan.steps[&step_id].kind {
+                    StepKind::Action {
+                        on_error,
+                        compensate,
+                        ..
+                    } => (on_error.clone(), compensate.clone()),
+                    _ => (None, None),
+                };
                 inst.status = StepStatus::Failed;
-                state.status = RunStatus::Failed;
-                for other in state.steps.values_mut() {
-                    if matches!(other.status, StepStatus::Ready | StepStatus::RetryAt) {
-                        other.status = StepStatus::Blocked;
-                        other.available_at_ms = None;
-                    }
-                }
                 state.record_event(
                     now_ms,
                     "step_failed",
                     Some(&step_id),
                     format!("class={} code={}", error.class, error.code),
                 );
-                cmds.push(TransitionCommand::RunCompleted {
-                    status: RunStatus::Failed,
-                    outcome: None,
-                });
+                if let Some(comp) = compensate {
+                    activate_step(plan, state, &comp, now_ms, &mut cmds)?;
+                }
+                if let Some(err_route) = on_error {
+                    activate_step(plan, state, &err_route, now_ms, &mut cmds)?;
+                    refresh_run_status(state);
+                } else if state.steps.values().all(|s| s.status != StepStatus::Ready) {
+                    state.status = RunStatus::Failed;
+                    for other in state.steps.values_mut() {
+                        if matches!(other.status, StepStatus::Ready | StepStatus::RetryAt) {
+                            other.status = StepStatus::Blocked;
+                            other.available_at_ms = None;
+                        }
+                    }
+                    cmds.push(TransitionCommand::RunCompleted {
+                        status: RunStatus::Failed,
+                        outcome: None,
+                    });
+                } else {
+                    refresh_run_status(state);
+                }
             }
         }
         Event::ResolveWait {
@@ -556,6 +608,21 @@ pub fn apply(
                 });
             }
             let step_id = wait.step_id.clone();
+            // Separation of duties: reject self-approval unless explicitly allowed.
+            if let StepKind::Approval {
+                allow_self_approval,
+                ..
+            } = &plan.steps[&step_id].kind
+                && !allow_self_approval.unwrap_or(false)
+                && state
+                    .initiator
+                    .as_deref()
+                    .is_some_and(|init| !init.is_empty() && init == actor)
+            {
+                return Err(TransitionError::WaitConflict(
+                    "self-approval is not allowed for this approval gate".into(),
+                ));
+            }
             let next_status = match decision {
                 WaitDecision::Approve => WaitStatus::Approved,
                 WaitDecision::Reject => WaitStatus::Rejected,
@@ -605,22 +672,40 @@ pub fn apply(
                 return Ok(cmds);
             }
 
-            // 1. Activate due retry_at steps.
-            let due_retries: Vec<String> = state
+            // 1. Activate due retry_at steps and completed delay timers.
+            let due_retries: Vec<(String, bool)> = state
                 .steps
                 .iter()
                 .filter(|(_, s)| {
                     s.status == StepStatus::RetryAt
                         && s.available_at_ms.is_some_and(|at| at <= now_ms)
                 })
-                .map(|(id, _)| id.clone())
+                .map(|(id, _)| {
+                    (
+                        id.clone(),
+                        matches!(plan.steps[id].kind, StepKind::Delay { .. }),
+                    )
+                })
                 .collect();
-            for id in due_retries {
-                if let Some(inst) = state.steps.get_mut(&id) {
-                    inst.status = StepStatus::Ready;
-                    inst.available_at_ms = None;
+            for (id, is_delay) in due_retries {
+                if is_delay {
+                    if let Some(inst) = state.steps.get_mut(&id) {
+                        inst.status = StepStatus::Succeeded;
+                        inst.available_at_ms = None;
+                        inst.output = Some(serde_json::json!({ "elapsed_at_ms": now_ms }));
+                    }
+                    state.record_event(now_ms, "delay_elapsed", Some(&id), "timer elapsed".into());
+                    if let StepKind::Delay { next, .. } = &plan.steps[&id].kind {
+                        let target = next.clone();
+                        advance_from_branch(plan, state, &id, &target, now_ms, &mut cmds)?;
+                    }
+                } else {
+                    if let Some(inst) = state.steps.get_mut(&id) {
+                        inst.status = StepStatus::Ready;
+                        inst.available_at_ms = None;
+                    }
+                    state.record_event(now_ms, "retry_ready", Some(&id), "backoff elapsed".into());
                 }
-                state.record_event(now_ms, "retry_ready", Some(&id), "backoff elapsed".into());
             }
 
             // 2. Recover expired leases.
@@ -893,7 +978,7 @@ fn activate_step(
             let resolved = resolve_selector_value(value, state);
             let chosen = cases
                 .iter()
-                .find(|c| c.equals == resolved)
+                .find(|c| eval_predicate(c.op.as_deref(), &resolved, &c.equals))
                 .map(|c| c.next.as_str())
                 .unwrap_or(default.as_str())
                 .to_string();
@@ -908,6 +993,79 @@ fn activate_step(
                 format!("next={chosen}"),
             );
             advance_from_branch(plan, state, step_id, &chosen, now_ms, cmds)?;
+        }
+        StepKind::Delay { seconds, .. } => {
+            let wake_ms = now_ms.saturating_add(i64::from(*seconds).saturating_mul(1_000));
+            if let Some(inst) = state.steps.get_mut(step_id) {
+                inst.status = StepStatus::RetryAt;
+                inst.available_at_ms = Some(wake_ms);
+            }
+            state.record_event(
+                now_ms,
+                "delay_scheduled",
+                Some(step_id),
+                format!("wake_at_ms={wake_ms}"),
+            );
+        }
+        StepKind::Transform {
+            map,
+            filter,
+            aggregate,
+            set_vars,
+            next,
+        } => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                out.insert(k.clone(), resolve_json_value(v, state));
+            }
+            if let Some(f) = filter {
+                let src = resolve_selector_value(&f.source, state);
+                let filtered: Vec<JsonValue> = src
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|item| {
+                                let fv = item.get(&f.field).unwrap_or(&JsonValue::Null);
+                                eval_predicate(Some(&f.op), fv, &f.value)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.insert("filtered".into(), JsonValue::Array(filtered));
+            }
+            if let Some(agg) = aggregate {
+                let src = resolve_selector_value(&agg.source, state);
+                let agg_val = compute_aggregate(&src, agg.field.as_deref(), &agg.op);
+                out.insert("aggregate".into(), agg_val);
+            }
+            for (k, v) in set_vars {
+                let resolved = resolve_json_value(v, state);
+                state.vars.insert(k.clone(), resolved);
+            }
+            if let Some(inst) = state.steps.get_mut(step_id) {
+                inst.status = StepStatus::Succeeded;
+                inst.output = Some(JsonValue::Object(out));
+            }
+            state.record_event(
+                now_ms,
+                "transform_applied",
+                Some(step_id),
+                format!("next={next}"),
+            );
+            advance_from_branch(plan, state, step_id, next, now_ms, cmds)?;
+        }
+        StepKind::Map { .. } | StepKind::Subflow { .. } => {
+            if let Some(inst) = state.steps.get_mut(step_id) {
+                inst.status = StepStatus::Ready;
+                inst.available_at_ms = Some(now_ms);
+            }
+            state.record_event(
+                now_ms,
+                "step_ready",
+                Some(step_id),
+                "queued for runtime execution".into(),
+            );
         }
         StepKind::Fork { branches, .. } => {
             if let Some(inst) = state.steps.get_mut(step_id) {
@@ -1027,9 +1185,76 @@ fn resolve_json_value(value: &JsonValue, state: &RunState) -> JsonValue {
     }
 }
 
+fn eval_predicate(op: Option<&str>, actual: &JsonValue, expected: &JsonValue) -> bool {
+    match op.unwrap_or("eq") {
+        "eq" | "equals" => actual == expected,
+        "ne" => actual != expected,
+        "gt" => actual
+            .as_i64()
+            .zip(expected.as_i64())
+            .is_some_and(|(a, b)| a > b),
+        "gte" => actual
+            .as_i64()
+            .zip(expected.as_i64())
+            .is_some_and(|(a, b)| a >= b),
+        "lt" => actual
+            .as_i64()
+            .zip(expected.as_i64())
+            .is_some_and(|(a, b)| a < b),
+        "lte" => actual
+            .as_i64()
+            .zip(expected.as_i64())
+            .is_some_and(|(a, b)| a <= b),
+        "exists" => {
+            let want = expected.as_bool().unwrap_or(true);
+            (!actual.is_null()) == want
+        }
+        "in" => expected
+            .as_array()
+            .is_some_and(|items| items.contains(actual)),
+        _ => false,
+    }
+}
+
+fn compute_aggregate(source: &JsonValue, field: Option<&str>, op: &str) -> JsonValue {
+    let Some(items) = source.as_array() else {
+        return JsonValue::Null;
+    };
+    let nums: Vec<i64> = items
+        .iter()
+        .filter_map(|it| match field {
+            Some(f) => it.get(f).and_then(JsonValue::as_i64),
+            None => it.as_i64(),
+        })
+        .collect();
+    match op {
+        "count" => JsonValue::from(items.len() as u64),
+        "sum" => JsonValue::from(nums.iter().copied().sum::<i64>()),
+        "min" => nums
+            .into_iter()
+            .min()
+            .map_or(JsonValue::Null, JsonValue::from),
+        "max" => nums
+            .into_iter()
+            .max()
+            .map_or(JsonValue::Null, JsonValue::from),
+        _ => JsonValue::Null,
+    }
+}
+
 fn resolve_selector_value(raw: &str, state: &RunState) -> JsonValue {
     match parse_selector(raw) {
         Ok(Selector::Input { path }) => descend(&state.input, &path),
+        Ok(Selector::Var { path }) => {
+            if let Some((first, rest)) = path.split_first() {
+                state
+                    .vars
+                    .get(first)
+                    .map_or(JsonValue::Null, |v| descend(v, rest))
+            } else {
+                JsonValue::Null
+            }
+        }
         Ok(Selector::StepOutput { step_id, path }) => state
             .steps
             .get(&step_id)

@@ -22,9 +22,9 @@ pub use graph::to_mermaid;
 pub use lock::FLOW_LOCK_VERSION;
 pub use openapi::generate_openapi;
 pub use plan::{
-    ApprovalRoutes, DataClassification, Descriptor, EffectClass, FLOW_VERSION, FlowPlan, FlowStep,
-    HOST_API_VERSION, MAX_OUTPUT_BYTES, ResolvedOperation, RetryPolicy, StepKind, SwitchCase,
-    Trigger,
+    AggregateSpec, ApprovalRoutes, DataClassification, Descriptor, EffectClass, FLOW_VERSION,
+    FilterSpec, FlowPlan, FlowStep, HOST_API_VERSION, MAX_MAP_ITEMS, MAX_OUTPUT_BYTES, MAX_STEPS,
+    MAX_SUBFLOW_DEPTH, ResolvedOperation, RetryPolicy, StepKind, SwitchCase, Trigger,
 };
 pub use transition::{Event, RunState, RunStatus, StepStatus, TransitionCommand, WaitDecision};
 pub use typescript::generate_typescript;

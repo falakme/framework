@@ -344,7 +344,95 @@ pub fn builtins() -> Vec<Descriptor> {
                 "payload": { "artifact_id": "doc-001" }
             })],
         },
+        connector_descriptor(
+            "http.request",
+            "Send an egress-checked HTTP REST request via a configured connector.",
+            vec!["net.http".into()],
+            EffectClass::NonIdempotentWrite,
+            false,
+        ),
+        connector_descriptor(
+            "webhook.send",
+            "Send an HMAC-SHA256 signed outbound webhook with idempotency headers.",
+            vec!["net.http".into()],
+            EffectClass::IdempotentWrite,
+            true,
+        ),
+        connector_descriptor(
+            "core.query",
+            "Execute a policy-authorized read-only query against a Falak Core entity.",
+            vec!["core.read".into()],
+            EffectClass::ReadOrInference,
+            true,
+        ),
+        connector_descriptor(
+            "storage.put",
+            "Store a versioned artifact in Falak object storage and record its SHA-256 metadata.",
+            vec!["storage.write".into()],
+            EffectClass::IdempotentWrite,
+            true,
+        ),
+        connector_descriptor(
+            "storage.get",
+            "Retrieve an artifact blob and metadata from Falak object storage.",
+            vec!["storage.read".into()],
+            EffectClass::ReadOrInference,
+            true,
+        ),
+        connector_descriptor(
+            "email.send",
+            "Send a transactional email via a configured HTTP email provider or local sink.",
+            vec!["net.email".into()],
+            EffectClass::NonIdempotentWrite,
+            false,
+        ),
+        connector_descriptor(
+            "s3.object",
+            "Read or write an object on an S3-compatible endpoint with SigV4 signing.",
+            vec!["storage.s3".into()],
+            EffectClass::IdempotentWrite,
+            true,
+        ),
+        connector_descriptor(
+            "mcp.call",
+            "Invoke an explicitly authorized MCP JSON-RPC 2.0 tool over egress-checked HTTP.",
+            vec!["net.mcp".into()],
+            EffectClass::NonIdempotentWrite,
+            false,
+        ),
     ]
+}
+
+fn connector_descriptor(
+    name: &str,
+    description: &str,
+    capabilities: Vec<String>,
+    effect_class: EffectClass,
+    idempotent: bool,
+) -> Descriptor {
+    Descriptor {
+        name: name.into(),
+        version: "1.0.0".into(),
+        description: description.into(),
+        required_permissions: capabilities.clone(),
+        capabilities,
+        effect_class,
+        classification: DataClassification::Internal,
+        default_timeout_seconds: 30,
+        max_timeout_seconds: 300,
+        host_api: HOST_API_VERSION.into(),
+        input_schema: json!({ "type": "object", "additionalProperties": true }),
+        output_schema: json!({ "type": "object" }),
+        config_schema: json!({ "type": "object" }),
+        default_retry: if idempotent {
+            Some(RetryPolicy::default())
+        } else {
+            None
+        },
+        cost_unit: None,
+        idempotent,
+        examples: vec![],
+    }
 }
 
 fn ai_op_descriptor(

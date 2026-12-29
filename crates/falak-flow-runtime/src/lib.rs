@@ -7,6 +7,7 @@
 pub mod adapters;
 pub mod api;
 pub mod approval;
+pub mod connectors;
 pub mod effects;
 pub mod registry;
 pub mod replay;
@@ -23,6 +24,10 @@ pub use adapters::SqliteFlowStore;
 pub use adapters::{CoreCommandOperation, OfficeComputeBridge, OfficeJobOperation};
 pub use api::{FlowApiState, flow_router};
 pub use approval::{DecisionRequest, DecisionResult, PendingTask};
+pub use connectors::{
+    ConnectorConfig, ConnectorRuntime, ConnectorsConfig, FlowMapOperation, FlowSubflowOperation,
+    RateLimiter, register_connectors,
+};
 pub use effects::{EffectRecord, EffectStatus, ReconciliationOutcome, logical_effect_key};
 pub use registry::{
     AiTaskOperation, ClassifyOperation, DocumentExtractOperation, FixtureExtractOperation,

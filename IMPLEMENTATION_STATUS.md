@@ -15,8 +15,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | done |
 | 6 | Real document intelligence pipeline (§6) | done |
 | 7 | Full Falak Office Compute integration (§7) | done |
-| 8 | Complete workflow primitives & reusable connectors (§8, §9) | in progress |
-| 9 | Complete CLI & updated generated clients (§11) | pending |
+| 8 | Complete workflow primitives & reusable connectors (§8, §9) | done |
+| 9 | Complete CLI & updated generated clients (§11) | in progress |
 | 10 | Complete Studio automation interface & white-label branding (§10) | pending |
 | 11 | Complete both reference apps & security governance suite (§12, §14) | pending |
 | 12 | Reproducible benchmarks, CI feature matrix & complete documentation (§13, §15, §16, §18, §19) | pending |
@@ -89,14 +89,14 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Optional for local-only apps
 
 ### §8 Automation engine primitives
-- [ ] Triggers: manual, HTTP, signed webhooks, cron schedules, core entity events, app events, `DocumentArrival`, `FlowCompleted`
-- [ ] Control flow: condition, switch (rich predicates), parallel, fork/join, `Delay`, timer, human approval (`allow_self_approval`), external signal, `Subflow`, bounded `Map`, retry/backoff, `on_error`, `compensate`
-- [ ] Data handling: typed I/O, selector validation, `Transform` (`map`/`filter`/`aggregate`/`set_vars`/`$vars.*`), size/recursion/iteration limits
+- [x] Triggers: manual, HTTP, signed webhooks, cron schedules, core entity events, app events, `DocumentArrival`, `FlowCompleted`
+- [x] Control flow: condition, switch (rich predicates), parallel, fork/join, `Delay`, timer, human approval (`allow_self_approval`), external signal, `Subflow`, bounded `Map`, retry/backoff, `on_error`, `compensate`
+- [x] Data handling: typed I/O, selector validation, `Transform` (`map`/`filter`/`aggregate`/`set_vars`/`$vars.*`), size/recursion/iteration limits
 
 ### §9 Reusable connector system
-- [ ] `connectors.yaml` config with env-var secret refs, egress `allow_hosts`, rate limits, timeouts, retries
-- [ ] Connectors: `http.request`, `webhook.send`, `core.query`, `storage.put`, `storage.get`, `email.send`, `s3.object`, `mcp.call`
-- [ ] Local mock server contract tests
+- [x] `connectors.yaml` config with env-var secret refs, egress `allow_hosts`, rate limits, timeouts, retries
+- [x] Connectors: `http.request`, `webhook.send`, `core.query`, `storage.put`, `storage.get`, `email.send`, `s3.object`, `mcp.call`
+- [x] Local mock server contract tests
 
 ### §10 Studio & white-label experience
 - [ ] `/flow/v1/{plans,catalog,connectors,models/usage,audit}`, `POST /flow/v1/runs/{id}/{retry,signals}`, sensitive-data redaction
