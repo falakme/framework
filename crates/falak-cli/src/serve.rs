@@ -775,8 +775,16 @@ async fn serve(dir: PathBuf, port: u16, dev: bool) -> Result<u8, String> {
         let gateway = Arc::new(gateway_builder);
         falak_flow_runtime::register_ai_operations(&mut reg, gateway)
             .map_err(|e| format!("cannot register AI operations: {e}"))?;
-        reg.register(Arc::new(falak_flow_runtime::FixtureExtractOperation::new()))
-            .map_err(|e| format!("cannot register documents.extract: {e}"))?;
+        let artifacts_dir = crate::project::out_dir(&dir).join("artifacts");
+        let artifact_store: Arc<dyn falak_models::ArtifactBlobStore> =
+            Arc::new(falak_models::LocalArtifactStore::new(artifacts_dir));
+        let doc_pipeline = Arc::new(falak_models::DocumentPipeline::new());
+        reg.register(Arc::new(falak_flow_runtime::DocumentExtractOperation::new(
+            doc_pipeline,
+            artifact_store,
+            store.clone(),
+        )))
+        .map_err(|e| format!("cannot register documents.extract: {e}"))?;
 
         let coordinator = falak_flow_runtime::FlowCoordinator::new(
             first.ir.app.name.clone(),

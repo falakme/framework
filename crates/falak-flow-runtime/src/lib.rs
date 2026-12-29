@@ -25,8 +25,8 @@ pub use api::{FlowApiState, flow_router};
 pub use approval::{DecisionRequest, DecisionResult, PendingTask};
 pub use effects::{EffectRecord, EffectStatus, ReconciliationOutcome, logical_effect_key};
 pub use registry::{
-    AiTaskOperation, ClassifyOperation, FixtureExtractOperation, Operation, OperationRegistry,
-    Registered, StepContext, StepFuture, register_ai_operations,
+    AiTaskOperation, ClassifyOperation, DocumentExtractOperation, FixtureExtractOperation,
+    Operation, OperationRegistry, Registered, StepContext, StepFuture, register_ai_operations,
 };
 pub use replay::{ReplayMismatch, ReplayReport, replay_historical_run};
 pub use scheduler::{FlowCoordinator, SchedulerConfig, SchedulerDiagnosticsSnapshot};

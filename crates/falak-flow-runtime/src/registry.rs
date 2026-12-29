@@ -8,13 +8,15 @@ use std::{
 };
 
 use falak_flow::{
-    Descriptor, ErrorClass, OperationCatalog, StepError,
-    catalog::builtins as builtin_descriptors,
+    Descriptor, ErrorClass, OperationCatalog, StepError, catalog::builtins as builtin_descriptors,
 };
 use falak_models::{
-    CallContext, DocumentRef, FixtureDocumentExtractor, InferenceRequest, ModelGateway, ScanStatus,
+    ArtifactBlobStore, CallContext, DocumentPipeline, DocumentRef, FixtureDocumentExtractor,
+    InferenceRequest, ModelGateway, ScanStatus,
 };
 use serde_json::{Value as JsonValue, json};
+
+use crate::store::FlowStore;
 
 /// Future returned by an [`Operation`].
 pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<JsonValue, StepError>> + Send + 'a>>;
@@ -265,7 +267,101 @@ pub fn register_ai_operations(
     Ok(())
 }
 
+/// Real `documents.extract@1.0.0` operation using [`DocumentPipeline`],
+/// [`ArtifactBlobStore`], and durable [`FlowStore`] artifact metadata.
+pub struct DocumentExtractOperation {
+    descriptor: Descriptor,
+    pipeline: Arc<DocumentPipeline>,
+    blobs: Arc<dyn ArtifactBlobStore>,
+    store: Arc<dyn FlowStore>,
+}
+
+impl DocumentExtractOperation {
+    pub fn new(
+        pipeline: Arc<DocumentPipeline>,
+        blobs: Arc<dyn ArtifactBlobStore>,
+        store: Arc<dyn FlowStore>,
+    ) -> Self {
+        let descriptor = builtin_descriptors()
+            .into_iter()
+            .find(|d| d.id() == "documents.extract@1.0.0")
+            .expect("built-in documents.extract@1.0.0 exists");
+        Self {
+            descriptor,
+            pipeline,
+            blobs,
+            store,
+        }
+    }
+}
+
+impl Operation for DocumentExtractOperation {
+    fn descriptor(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    fn run<'a>(&'a self, ctx: StepContext, input: JsonValue) -> StepFuture<'a> {
+        Box::pin(async move {
+            let artifact_id = input
+                .get("artifact_id")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| {
+                    StepError::new(
+                        ErrorClass::InvalidInput,
+                        "missing_artifact_id",
+                        "`artifact_id` is required for documents.extract@1.0.0",
+                    )
+                })?
+                .to_string();
+            let version = input.get("version").and_then(JsonValue::as_u64);
+
+            let meta = self
+                .store
+                .get_artifact(&ctx.app, &ctx.tenant, &artifact_id, version)
+                .await
+                .map_err(|e| {
+                    StepError::new(ErrorClass::Temporary, "artifact_store_error", e.to_string())
+                })?
+                .ok_or_else(|| {
+                    StepError::new(
+                        ErrorClass::MissingDependency,
+                        "artifact_not_found",
+                        format!(
+                            "artifact `{artifact_id}` not found for tenant `{}`",
+                            ctx.tenant
+                        ),
+                    )
+                })?;
+
+            let scan_status = match meta.scan_status.as_str() {
+                "clean" => ScanStatus::Clean,
+                "pending" => ScanStatus::Pending,
+                "quarantined" => ScanStatus::Quarantined,
+                _ => ScanStatus::Failed,
+            };
+            let doc = DocumentRef {
+                artifact_id: meta.artifact_id,
+                version: meta.version,
+                sha256: meta.sha256,
+                media_type: meta.media_type,
+                scan_status,
+            };
+            let bytes = self.blobs.get_bytes(&meta.storage_key).map_err(|e| {
+                StepError::new(ErrorClass::MissingDependency, "artifact_blob_missing", e)
+            })?;
+            let result = self
+                .pipeline
+                .extract_bytes(&doc, &bytes)
+                .map_err(|m| StepError::new(ErrorClass::InvalidInput, "document_blocked", m))?;
+            serde_json::to_value(result).map_err(|e| {
+                StepError::new(ErrorClass::InvalidInput, "serialize_error", e.to_string())
+            })
+        })
+    }
+}
+
 /// Built-in `documents.extract@1.0.0` operation using the offline fixture extractor.
+/// Reserved exclusively for development, demos and automated tests.
 pub struct FixtureExtractOperation {
     descriptor: Descriptor,
     extractor: FixtureDocumentExtractor,

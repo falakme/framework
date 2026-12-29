@@ -13,8 +13,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | done |
 | 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | done |
 | 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | done |
-| 6 | Real document intelligence pipeline (§6) | in progress |
-| 7 | Full Falak Office Compute integration (§7) | pending |
+| 6 | Real document intelligence pipeline (§6) | done |
+| 7 | Full Falak Office Compute integration (§7) | in progress |
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | pending |
 | 9 | Complete CLI & updated generated clients (§11) | pending |
 | 10 | Complete Studio automation interface & white-label branding (§10) | pending |
@@ -77,11 +77,11 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Mock OpenAI-compatible HTTP server tests
 
 ### §6 Document intelligence
-- [ ] Real extractors for PDF, DOCX, XLSX, CSV, JSON, plain text
-- [ ] Optional `OcrAdapter` for unreadable pages
-- [ ] Fail-closed `MalwareScanner` & quarantine enforcement
-- [ ] `falak-storage` integration with content hashing, versioning & `falak_flow_artifacts`
-- [ ] Binary fixture tests including encrypted PDF, FlateDecode PDF, blank PDF + mock OCR, decompression bomb refusal
+- [x] Real extractors for PDF, DOCX, XLSX, CSV, JSON, plain text
+- [x] Optional `OcrAdapter` for unreadable pages
+- [x] Fail-closed `MalwareScanner` & quarantine enforcement
+- [x] `falak-storage` integration with content hashing, versioning & `falak_flow_artifacts`
+- [x] Binary fixture tests including encrypted PDF, FlateDecode PDF, blank PDF + mock OCR, decompression bomb refusal
 
 ### §7 Falak Office Compute integration
 - [ ] `OfficeJobOperation` (`office.compute@1.0.0`) registered and wired when Office configured

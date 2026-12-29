@@ -900,6 +900,8 @@ dependencies = [
  "falak-core",
  "falak-egress",
  "falak-flow",
+ "falak-storage",
+ "flate2",
  "serde",
  "serde_json",
  "sha2 0.11.0",

@@ -10,8 +10,10 @@ pub mod provider;
 
 pub use config::{BudgetPolicy, ModelsConfig, ProviderConfig, ProviderKind};
 pub use documents::{
-    BoundingBox, Citation, DocumentRef, ExtractedSpan, ExtractionResult, FixtureDocumentExtractor,
-    ScanStatus, verify_citation,
+    ArtifactBlobStore, BoundingBox, Citation, DefaultIntegrityScanner, DocumentLimits,
+    DocumentPipeline, DocumentRef, DocumentSection, ExtractedSpan, ExtractedTable,
+    ExtractionResult, FixtureDocumentExtractor, LocalArtifactStore, MalwareScanner,
+    MemoryArtifactStore, OcrAdapter, ScanStatus, verify_citation,
 };
 pub use fixture::{FixtureProvider, RecordedCall, ReplayLog, ReplayPlayer, input_digest};
 pub use gateway::{
