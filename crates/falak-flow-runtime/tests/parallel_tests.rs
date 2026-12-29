@@ -62,6 +62,11 @@ fn delay_descriptor(name: &str) -> Descriptor {
         input_schema: json!({"type": "object"}),
         output_schema: json!({"type": "object"}),
         config_schema: json!({"type": "object"}),
+        required_permissions: vec![],
+        default_retry: None,
+        cost_unit: None,
+        idempotent: true,
+        examples: vec![],
     }
 }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::json;
 
-use crate::plan::{DataClassification, Descriptor, EffectClass, HOST_API_VERSION};
+use crate::plan::{DataClassification, Descriptor, EffectClass, HOST_API_VERSION, RetryPolicy};
 
 /// Registry of versioned Flow operation descriptors (`name@MAJOR.MINOR.PATCH`).
 #[derive(Debug, Clone, Default)]
@@ -138,6 +138,11 @@ pub fn builtins() -> Vec<Descriptor> {
                     "model": { "type": "string" }
                 }
             }),
+            required_permissions: vec!["model.infer".into()],
+            default_retry: Some(RetryPolicy::default()),
+            cost_unit: Some("microcents".into()),
+            idempotent: true,
+            examples: vec![json!({ "binding": "ticket_labels" })],
         },
         Descriptor {
             name: "core.command".into(),
@@ -169,6 +174,11 @@ pub fn builtins() -> Vec<Descriptor> {
                 "type": "object",
                 "additionalProperties": false
             }),
+            required_permissions: vec!["core.command".into()],
+            default_retry: Some(RetryPolicy::default()),
+            cost_unit: None,
+            idempotent: true,
+            examples: vec![json!({ "command": "record_category", "category": "billing" })],
         },
         Descriptor {
             name: "documents.extract".into(),
@@ -203,6 +213,15 @@ pub fn builtins() -> Vec<Descriptor> {
                     "image_digest": { "type": "string" }
                 }
             }),
+            required_permissions: vec!["storage.read".into()],
+            default_retry: Some(RetryPolicy {
+                max_attempts: 2,
+                initial_backoff_ms: 2_000,
+                max_backoff_ms: 30_000,
+            }),
+            cost_unit: None,
+            idempotent: true,
+            examples: vec![json!({ "artifact_id": "doc-001" })],
         },
     ]
 }

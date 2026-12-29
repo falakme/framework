@@ -256,8 +256,14 @@ async fn offline_replay_respects_rejection_and_never_auto_approves() {
         .await
         .unwrap();
     assert!(report.consistent, "mismatches: {:?}", report.mismatches);
-    assert_eq!(report.original_outcome.as_deref(), Some("revision_requested"));
-    assert_eq!(report.replayed_outcome.as_deref(), Some("revision_requested"));
+    assert_eq!(
+        report.original_outcome.as_deref(),
+        Some("revision_requested")
+    );
+    assert_eq!(
+        report.replayed_outcome.as_deref(),
+        Some("revision_requested")
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -11,8 +11,10 @@ pub mod effects;
 pub mod registry;
 pub mod replay;
 pub mod scheduler;
+pub mod sdk;
 pub mod store;
 pub mod triggers;
+pub mod wasm_boundary;
 
 #[cfg(feature = "postgres")]
 pub use adapters::PostgresFlowStore;
@@ -28,9 +30,14 @@ pub use registry::{
 };
 pub use replay::{ReplayMismatch, ReplayReport, replay_historical_run};
 pub use scheduler::{FlowCoordinator, SchedulerConfig, SchedulerDiagnosticsSnapshot};
+pub use sdk::{DescriptorBuilder, TypedOpAdapter, TypedOperation};
 pub use store::{
     AcceptTriggerRequest, AcceptTriggerResult, ArtifactMeta, AtomicCommandOutcome, AuditEventView,
     ClaimedStep, DeploymentSummary, FlowStore, MetricsSnapshot, ModelCallRecord, RunDetail,
     RunSummary, StoreBudgetLedger, StoreError,
 };
 pub use triggers::{CronExpr, poll_outbox_events};
+pub use wasm_boundary::{
+    DisabledWasmHost, SandboxedOperationHost, WasmOperationManifest, WasmResourceLimits,
+    validate_wasm_manifest,
+};

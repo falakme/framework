@@ -11,8 +11,8 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 | 1 | Atomic local business operations, lease renewal & error audit (§3.1, §3.6, §12) | done |
 | 2 | Concurrent bounded scheduler & multi-step / nested fork-join (§3.2, §3.6) | done |
 | 3 | Atomic reproducible builds, correct simulation & genuine historical replay (§3.3, §3.4, §3.5) | done |
-| 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | in progress |
-| 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | pending |
+| 4 | Modular Operation SDK, Wasm extension boundary & custom operation example (§4) | done |
+| 5 | Declarative model config (`models.yaml`), 8 AI ops & multi-scope budgets (§5) | in progress |
 | 6 | Real document intelligence pipeline (§6) | pending |
 | 7 | Full Falak Office Compute integration (§7) | pending |
 | 8 | Complete workflow primitives & reusable connectors (§8, §9) | pending |
@@ -62,10 +62,10 @@ An item is marked `[x]` only after it is registered, connected, executable, and 
 - [x] Zero silently ignored critical errors in scheduler ticks, step commit/fail, effect settlement, DB tx, background tasks, schedules, reloads, model accounting
 
 ### §4 Modular operation framework
-- [ ] Extended `Descriptor` metadata (`required_permissions`, `default_retry`, `cost_unit`, `idempotent`, `examples`)
-- [ ] Typed `TypedOperation<I, O>`, `TypedOpAdapter<T>`, `DescriptorBuilder`
-- [ ] Optional future WebAssembly extension boundary (no mandatory wasmtime, no unsafe dynamic loading)
-- [ ] Working `custom_operation.rs` example
+- [x] Extended `Descriptor` metadata (`required_permissions`, `default_retry`, `cost_unit`, `idempotent`, `examples`)
+- [x] Typed `TypedOperation<I, O>`, `TypedOpAdapter<T>`, `DescriptorBuilder`
+- [x] Optional future WebAssembly extension boundary (no mandatory wasmtime, no unsafe dynamic loading)
+- [x] Working `custom_operation.rs` example
 
 ### §5 AI model infrastructure
 - [ ] Declarative `models.yaml` config; remove hardcoded `ticket_labels` from `serve.rs`
