@@ -334,7 +334,7 @@ jobs:
         if: steps.secrets.outputs.present == 'true'
         id: deploy
         run: |
-          cargo install worker-build --locked
+          cargo install worker-build --version "^0.9" --locked
           cargo build --locked -p falak-cli
           ./target/debug/falak deploy examples/notebook --name "$WORKER_NAME" | tee deploy.log
           echo "url=$(sed -n 's/^deployed: //p' deploy.log)" >> "$GITHUB_OUTPUT"

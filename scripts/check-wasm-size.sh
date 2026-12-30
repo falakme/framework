@@ -18,7 +18,7 @@ cargo build --locked -q -p falak-cli
 ./target/debug/falak build examples/notebook >/dev/null
 
 if ! command -v worker-build >/dev/null 2>&1; then
-  cargo install worker-build --locked
+  cargo install worker-build --version "^0.9" --locked
 fi
 
 (cd crates/falak-runtime-edge &&

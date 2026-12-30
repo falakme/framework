@@ -1304,8 +1304,17 @@ impl FlowStore for SqliteFlowStore {
                 }
                 Err(e) => return Err(map_transition_err(e)),
             }
-            sync_run_state(&mut tx, app, &tenant, &plan, &state, prev_events, version, now_ms)
-                .await?;
+            sync_run_state(
+                &mut tx,
+                app,
+                &tenant,
+                &plan,
+                &state,
+                prev_events,
+                version,
+                now_ms,
+            )
+            .await?;
             tx.commit().await.map_err(db_err)?;
             Ok(true)
         })
