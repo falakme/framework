@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 falak-contracts.workspace = true
-saphyr-parser = "0.3.4"
+saphyr-parser = "0.4.1"
 serde.workspace = true
 serde_json.workspace = true
 sqlparser = { version = "0.64", features = ["visitor"] }
